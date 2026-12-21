@@ -9,6 +9,7 @@ favourable and pulls back when they are not.
 from __future__ import annotations
 
 import asyncio
+import time as time_mod
 from datetime import datetime, time, timedelta, timezone
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -17,6 +18,8 @@ import pandas as pd
 from sqlalchemy import select
 
 from app.auto_trade.option_exit import OptionExitDecision, evaluate_option_exit
+from app.auto_trade.quote_guard import check_option_quotes
+from app.services.order_sync import sync_orders
 from app.auto_trade.watchlist import derived_watchlist
 from app.brokers.base import BrokerAdapter, BrokerOrder
 from app.brokers.factory import get_broker, reset_broker
@@ -151,6 +154,8 @@ _PREMIUM_BUYING_STRATEGIES = frozenset({
     "multi_confluence",
 })
 
+_ORDER_SYNC_INTERVAL_SECONDS = 60.0
+
 _SHORT_DTE_STRATEGIES = frozenset({
     "zero_dte_scalp", "vwap_bounce", "rsi_pullback", "momentum_scalp",
 })
@@ -219,12 +224,20 @@ class AutoTradeLoop:
                 pass
 
     async def _run_exits(self) -> None:
+        last_sync = 0.0
         while not self._stopping.is_set():
             try:
                 await self.exit_check()
             except Exception as exc:  # noqa: BLE001
                 log.error("auto_trade_loop.exit_failed", error=str(exc))
                 await self._reconnect_with_backoff()
+
+            if time_mod.monotonic() - last_sync >= _ORDER_SYNC_INTERVAL_SECONDS:
+                last_sync = time_mod.monotonic()
+                try:
+                    await sync_orders(await get_broker())
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("auto_trade_loop.order_sync_failed", error=str(exc))
 
             try:
                 await asyncio.wait_for(
@@ -338,14 +351,37 @@ class AutoTradeLoop:
             positions=positions,
         )
 
+        regime_ok = [
+            (name, strat)
+            for name, strat in STRATEGY_REGISTRY.items()
+            if name in _ENTRY_STRATEGY_ALLOWLIST
+            and _strategy_allowed_for_regime(name, regime)
+        ]
+        eligible = [
+            (name, strat)
+            for name, strat in regime_ok
+            if getattr(strat, "min_equity", 0.0) <= account.equity
+        ]
+        if regime_ok and not eligible:
+            # Previously this skipped every strategy silently, so the bot looked
+            # alive but never proposed anything once equity fell below the floor.
+            lowest = min(getattr(s, "min_equity", 0.0) for _, s in regime_ok)
+            log.warning(
+                "auto_trade_loop.equity_below_strategy_minimum",
+                equity=round(account.equity, 2),
+                lowest_strategy_min_equity=lowest,
+                regime=regime,
+            )
+            return {
+                "skipped": True,
+                "reason": "equity_below_strategy_minimum",
+                "equity": account.equity,
+                "lowest_strategy_min_equity": lowest,
+                "regime": regime,
+            }
+
         for symbol in symbols:
-            for strategy_name, strategy in STRATEGY_REGISTRY.items():
-                if strategy_name not in _ENTRY_STRATEGY_ALLOWLIST:
-                    continue
-                if not _strategy_allowed_for_regime(strategy_name, regime):
-                    continue
-                if getattr(strategy, "min_equity", 0.0) > account.equity:
-                    continue
+            for strategy_name, strategy in eligible:
                 try:
                     found = await strategy.scan(symbol, account_ctx, provider)
                     # Filter by regime-adjusted confidence floor before extending
@@ -373,6 +409,11 @@ class AutoTradeLoop:
         proposals = _dedupe_by_underlying(proposals)
         submitted = 0
         rejected = 0
+        # Alpaca reserves buying power for each open limit order, but our
+        # account snapshot was taken before this cycle. Track it locally so we
+        # stop submitting once the cash is committed instead of collecting
+        # "insufficient options buying power" rejections.
+        remaining_buying_power = float(account.buying_power or 0.0)
         for proposal in proposals:
             if submitted >= effective_max_entries:
                 log.info(
@@ -389,6 +430,32 @@ class AutoTradeLoop:
                     strategy=proposal.strategy_name,
                     symbol=proposal.symbol,
                     reason="open_position_cap",
+                )
+                rejected += 1
+                continue
+
+            quote = await check_option_quotes(
+                proposal, provider, self.settings.risk_max_option_spread_pct
+            )
+            if not quote.ok:
+                log.info(
+                    "auto_trade_loop.rejected",
+                    strategy=proposal.strategy_name,
+                    symbol=proposal.symbol,
+                    reason=quote.reason,
+                )
+                rejected += 1
+                continue
+            proposal = quote.proposal
+            cost = max(0.0, float(proposal.est_cost_usd or 0.0))
+            if cost > remaining_buying_power:
+                log.info(
+                    "auto_trade_loop.rejected",
+                    strategy=proposal.strategy_name,
+                    symbol=proposal.symbol,
+                    reason="insufficient_buying_power",
+                    est_cost_usd=round(cost, 2),
+                    remaining_buying_power=round(remaining_buying_power, 2),
                 )
                 rejected += 1
                 continue
@@ -429,6 +496,8 @@ class AutoTradeLoop:
                     },
                 )
                 submitted += 1
+                remaining_buying_power -= cost
+                state.committed_cost_usd += cost
                 state.trades_today += 1
                 if proposal.symbol:
                     state.pending_symbols.add(proposal.symbol)
@@ -441,7 +510,12 @@ class AutoTradeLoop:
                     symbol=proposal.symbol,
                     error=str(exc),
                 )
-                await self._reconnect_with_backoff()
+                # Only rebuild the broker on connection trouble. A business
+                # rejection (e.g. insufficient buying power) used to trigger a
+                # reset here, which disconnected the adapter this loop still
+                # held and broke every remaining submit in the cycle.
+                if _is_connection_error(exc):
+                    broker = await self._reconnect_with_backoff()
 
         return {
             "skipped": False,
@@ -665,6 +739,16 @@ def _to_domain_order(proposal: OrderProposal, risk_score: float) -> DomainOrderP
         confidence=proposal.confidence,
         reason=proposal.reason,
         risk_score=risk_score,
+    )
+
+
+def _is_connection_error(exc: Exception) -> bool:
+    if isinstance(exc, (ConnectionError, TimeoutError, asyncio.TimeoutError)):
+        return True
+    text = str(exc).lower()
+    return any(
+        marker in text
+        for marker in ("not connected", "connection", "timed out", "timeout")
     )
 
 

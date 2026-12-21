@@ -203,9 +203,9 @@ def _order_dict(o, broker_name: str | None = None) -> dict:
 
 
 def _broker_environment(broker_name: str | None) -> str:
-    if broker_name == "alpaca_live":
+    if broker_name in ("alpaca_live", "ibkr_live"):
         return "live"
-    if broker_name == "alpaca_paper":
+    if broker_name in ("alpaca_paper", "ibkr_paper"):
         return "paper"
     if broker_name == "paper":
         return "local_paper"

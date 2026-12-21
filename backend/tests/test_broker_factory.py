@@ -34,6 +34,7 @@ async def test_ibkr_without_unlock_falls_back_to_paper(db, patch_settings):
     """Asking for IBKR while the live gate is closed must NOT instantiate IBKR."""
     patch_settings(
         broker="ibkr",
+        ibkr_trading_paper=False,  # live intent
         live_trading_enabled=True,
         live_trading_unlocked=False,    # one of the four gates is closed
         trading_mode=TradingMode.SEMI_AUTO,
@@ -46,6 +47,7 @@ async def test_ibkr_without_unlock_falls_back_to_paper(db, patch_settings):
 async def test_ibkr_in_research_mode_falls_back_to_paper(db, patch_settings):
     patch_settings(
         broker="ibkr",
+        ibkr_trading_paper=False,  # live intent
         live_trading_enabled=True,
         live_trading_unlocked=True,
         trading_mode=TradingMode.RESEARCH,  # mode disallows live
@@ -58,6 +60,7 @@ async def test_ibkr_in_research_mode_falls_back_to_paper(db, patch_settings):
 async def test_ibkr_with_enabled_false_falls_back_to_paper(db, patch_settings):
     patch_settings(
         broker="ibkr",
+        ibkr_trading_paper=False,  # live intent
         live_trading_enabled=False,    # env flag explicitly off
         live_trading_unlocked=True,
         trading_mode=TradingMode.SEMI_AUTO,
@@ -133,6 +136,7 @@ async def test_can_trade_live_property():
         live_trading_unlocked=True,
         trading_mode=TradingMode.SEMI_AUTO,
         broker="ibkr",
+        ibkr_trading_paper=False,
     )
     assert s.can_trade_live is True
 
@@ -148,6 +152,7 @@ async def test_can_trade_live_property():
             "live_trading_unlocked": True,
             "trading_mode": TradingMode.SEMI_AUTO,
             "broker": "ibkr",
+            "ibkr_trading_paper": False,
         }
         base.update(kwargs)
         s = Settings(**base)

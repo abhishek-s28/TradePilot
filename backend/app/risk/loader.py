@@ -57,6 +57,8 @@ async def load_risk_config(equity: float | None = None) -> RiskConfig:
         min_confidence_regular=s.auto_trade_regular_min_confidence,
         min_confidence_extended=s.auto_trade_extended_min_confidence,
         min_confidence_overnight=s.auto_trade_overnight_min_confidence,
+        max_trade_pct_equity=s.risk_max_trade_pct_equity,
+        max_total_exposure_pct_equity=s.risk_max_total_exposure_pct_equity,
     )
     async with session_factory()() as session:
         res = await session.execute(select(RiskSettings).limit(1))
@@ -91,6 +93,8 @@ async def load_risk_config(equity: float | None = None) -> RiskConfig:
         min_confidence_extended=s.auto_trade_extended_min_confidence,
         min_confidence_overnight=s.auto_trade_overnight_min_confidence,
         block_around_earnings=cfg.block_around_earnings,
+        max_trade_pct_equity=cfg.max_trade_pct_equity,
+        max_total_exposure_pct_equity=cfg.max_total_exposure_pct_equity,
     )
     return _apply_non_live_safety_caps(persisted, s, equity)
 

@@ -136,6 +136,10 @@ class AlpacaBroker(BrokerAdapter):
         rows = await asyncio.to_thread(self._require_client().get_orders, filter=req)
         return [_order_from_alpaca(row) for row in rows]
 
+    async def get_order(self, order_id: str) -> BrokerOrder:
+        row = await asyncio.to_thread(self._require_client().get_order_by_id, order_id)
+        return _order_from_alpaca(row)
+
     async def place_order(self, proposal: OrderProposal) -> BrokerOrder:
         order_req = _build_order_request(proposal)
         order = await asyncio.to_thread(

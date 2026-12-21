@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import time
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
@@ -25,6 +26,8 @@ if TYPE_CHECKING:
     pass
 
 log = get_logger(__name__)
+
+_CHAIN_TTL_SECONDS = 25.0
 
 _TF_MAP = {
     "1m":  ("Minute", 1),
@@ -221,6 +224,28 @@ class AlpacaMarketDataProvider(MarketDataProvider):
         expiration: datetime | None = None,
         spot: float = 0.0,
     ) -> list[OptionContract]:
+        # Several strategies request the same chain for the same symbol within
+        # one scan cycle. OptionContract is frozen, so sharing results is safe.
+        key = (underlying, expiration.date() if expiration else None, round(spot, 2))
+        cache = self.__dict__.setdefault("_chain_cache", {})
+        hit = cache.get(key)
+        now_mono = time.monotonic()
+        if hit and now_mono - hit[0] < _CHAIN_TTL_SECONDS:
+            return list(hit[1])
+        out = await self._fetch_options_chain(underlying, expiration, spot)
+        cache[key] = (now_mono, out)
+        if len(cache) > 500:
+            for k, (ts, _) in list(cache.items()):
+                if now_mono - ts >= _CHAIN_TTL_SECONDS:
+                    del cache[k]
+        return list(out)
+
+    async def _fetch_options_chain(
+        self,
+        underlying: str,
+        expiration: datetime | None,
+        spot: float,
+    ) -> list[OptionContract]:
         from alpaca.trading.requests import GetOptionContractsRequest
 
         expiration_dates = (
@@ -274,9 +299,9 @@ class AlpacaMarketDataProvider(MarketDataProvider):
             )
             dte = max(0, (expiry - now_utc).days)
 
-            # Synthesize bid/ask when paper API returns no quote (very common).
-            if bid <= 0 and ask <= 0 and spot > 0:
-                bid, ask = _estimate_option_price(spot, strike, dte, right)
+            # No quote → leave bid/ask at 0 so strategies skip the contract.
+            # (Model-estimated prices used to fill the gap and became limit
+            # prices for orders that never filled.)
 
             est_delta = _estimate_delta(spot, strike, dte, right) if spot > 0 else None
 
@@ -311,11 +336,8 @@ class AlpacaMarketDataProvider(MarketDataProvider):
         from app.data.mock_provider import MockMarketDataProvider
         under, exp, right, strike = MockMarketDataProvider._parse_occ(occ_symbol)
 
-        # Synthesize price if quote missing
-        if bid <= 0 and ask <= 0:
-            now_utc = datetime.now(timezone.utc)
-            dte = max(0, (exp - now_utc).days)
-            bid, ask = _estimate_option_price(0.0, strike, dte, right)
+        # Missing quote stays 0/0: callers must treat it as "no market",
+        # never as a price.
 
         return OptionContract(
             symbol=occ_symbol, underlying=under, expiration=exp,

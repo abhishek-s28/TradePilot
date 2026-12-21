@@ -92,6 +92,10 @@ class RiskConfig:
     min_confidence_extended: float = 0.75
     min_confidence_overnight: float = 0.88
     block_around_earnings: bool = False
+    # None = no cap (keeps direct callers unchanged); the loader fills these
+    # from settings for the auto-trade path.
+    max_trade_pct_equity: float | None = None
+    max_total_exposure_pct_equity: float | None = None
 
 
 @dataclass
@@ -108,6 +112,8 @@ class RiskState:
     market_regime: str = "unknown"
     market_session: str = "regular"
     halted_until_next_session: bool = False
+    # Cost of entry orders already submitted earlier in the current cycle.
+    committed_cost_usd: float = 0.0
 
 
 @dataclass
@@ -189,6 +195,9 @@ class RiskManager:
 
         if not is_closing and state.trades_today >= config.max_trades_per_day:
             reasons.append("max_trades_per_day_hit")
+
+        if not is_closing:
+            reasons.extend(_sizing_reasons(proposal, account, positions, state, config))
 
         last_loss_at = _aware(state.last_loss_at) if state.last_loss_at else None
         if (
@@ -435,6 +444,44 @@ class RiskManager:
             signal_values=signal.metadata,
         )
         return RiskDecision(True, [], proposal=proposal, risk_score=round(risk_score, 3))
+
+
+def _position_exposure(position: Any) -> float:
+    value = getattr(position, "market_value", None)
+    if value is None:
+        qty = float(getattr(position, "qty", 0) or 0)
+        price = float(getattr(position, "current_price", 0) or 0)
+        mult = 100 if getattr(position, "asset_class", None) == AssetClass.OPTION else 1
+        value = qty * price * mult
+    return abs(float(value or 0.0))
+
+
+def _sizing_reasons(
+    proposal: OrderProposal,
+    account: Any,
+    positions: list[Any],
+    state: RiskState,
+    config: RiskConfig,
+) -> list[str]:
+    """Percent-of-equity sizing: no single trade or total book may swamp the account."""
+    equity = float(getattr(account, "equity", 0.0) or 0.0)
+    cost = max(0.0, float(proposal.est_cost_usd or 0.0))
+    if equity <= 0 or cost <= 0:
+        return []
+    reasons: list[str] = []
+    if config.max_trade_pct_equity is not None:
+        trade_cap = equity * config.max_trade_pct_equity
+        if cost > trade_cap + 1e-9:
+            reasons.append(f"trade_size_exceeds_pct_equity:{cost:.2f}>{trade_cap:.2f}")
+    if config.max_total_exposure_pct_equity is None:
+        return reasons
+    exposure = sum(_position_exposure(p) for p in positions) + state.committed_cost_usd
+    exposure_cap = equity * config.max_total_exposure_pct_equity
+    if exposure + cost > exposure_cap + 1e-9:
+        reasons.append(
+            f"total_exposure_exceeds_pct_equity:{exposure + cost:.2f}>{exposure_cap:.2f}"
+        )
+    return reasons
 
 
 def _aware(value: datetime) -> datetime:

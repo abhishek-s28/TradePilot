@@ -50,6 +50,9 @@ class Settings(BaseSettings):
     ibkr_port: int = 7497
     ibkr_client_id: int = 1
     ibkr_account: str = ""
+    # true → only ever trade an IBKR paper account (ids start with "D").
+    # Live IBKR additionally needs every gate in can_trade_live.
+    ibkr_trading_paper: bool = True
 
     # Aggressive options-paper defaults. Live trading still requires the
     # separate live gates in can_trade_live.
@@ -59,6 +62,14 @@ class Settings(BaseSettings):
     risk_max_trades_per_day: int = 80
     risk_max_option_premium_usd: float = 500.0
     risk_cooldown_after_losses: int = 3
+    # Position sizing as a share of account equity. One new trade may cost at
+    # most RISK_MAX_TRADE_PCT_EQUITY; open positions plus orders committed this
+    # cycle may total at most RISK_MAX_TOTAL_EXPOSURE_PCT_EQUITY.
+    risk_max_trade_pct_equity: float = 0.15
+    risk_max_total_exposure_pct_equity: float = 0.50
+    # Entry orders need a real two-sided option quote no wider than this share
+    # of mid. Prices are never synthesized for orders.
+    risk_max_option_spread_pct: float = 0.25
 
     # Autonomous trading cadence + session policy
     auto_trade_regular_hours: bool = True
@@ -115,7 +126,7 @@ class Settings(BaseSettings):
             and self.live_trading_unlocked
             and self.trading_mode in (TradingMode.SEMI_AUTO, TradingMode.AUTO)
             and (
-                self.broker == "ibkr"
+                (self.broker == "ibkr" and not self.ibkr_trading_paper)
                 or (self.broker == "alpaca" and not self.alpaca_trading_paper)
             )
         )
