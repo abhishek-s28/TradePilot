@@ -1,0 +1,273 @@
+"""IBKR adapter tests against a fake ib_async connection (no Gateway needed)."""
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+from ib_async import Option, Order, OrderStatus as IBOrderStatus, Stock, Trade
+
+from app.brokers.ibkr_broker import (
+    IBKRAccountMismatchError,
+    IBKRBroker,
+    is_paper_account,
+    map_status,
+    parse_occ,
+    to_occ,
+)
+from app.core.settings import TradingMode
+from app.models.domain import AssetClass, OrderProposal, OrderStatus, OrderType, Side
+
+
+class FakeIB:
+    def __init__(self, account="DU1234567", rate="1.37"):
+        self.connected = False
+        self.account = account
+        self.rate = rate
+        self.placed: list[Trade] = []
+        self.completed: list[Trade] = []
+        self.items = []
+        self.canceled = []
+
+    def isConnected(self):
+        return self.connected
+
+    async def connectAsync(self, host, port, clientId, timeout):
+        self.connected = True
+
+    def disconnect(self):
+        self.connected = False
+
+    def managedAccounts(self):
+        return [self.account]
+
+    def reqPnL(self, account):
+        return SimpleNamespace(dailyPnL=-13.7)
+
+    async def accountSummaryAsync(self, account):
+        def v(tag, value):
+            return SimpleNamespace(account=account, tag=tag, value=value, currency="CAD")
+
+        return [v("NetLiquidation", "1370"), v("TotalCashValue", "685"), v("AvailableFunds", "548")]
+
+    def accountValues(self, account):
+        return [SimpleNamespace(tag="ExchangeRate", currency="USD", value=self.rate)]
+
+    def portfolio(self, account):
+        return self.items
+
+    def trades(self):
+        return list(self.placed)
+
+    def openTrades(self):
+        return [t for t in self.placed if t.orderStatus.status in IBOrderStatus.ActiveStates]
+
+    async def reqCompletedOrdersAsync(self, apiOnly):
+        return list(self.completed)
+
+    async def qualifyContractsAsync(self, *contracts):
+        for i, c in enumerate(contracts):
+            c.conId = 1000 + i
+        return list(contracts)
+
+    def placeOrder(self, contract, order):
+        order.permId = 555000 + len(self.placed)
+        trade = Trade(contract=contract, order=order, orderStatus=IBOrderStatus(status="Submitted"))
+        self.placed.append(trade)
+        return trade
+
+    def cancelOrder(self, order):
+        self.canceled.append(order.permId)
+
+
+def _proposal(**kw) -> OrderProposal:
+    data = dict(
+        strategy_name="weekly_momentum",
+        symbol="TLT270108C00081000",
+        asset_class=AssetClass.OPTION,
+        side=Side.BUY,
+        qty=1,
+        legs=["TLT270108C00081000"],
+        order_type=OrderType.LIMIT,
+        limit_price=0.42,
+        estimated_cost=42.0,
+        estimated_max_loss=42.0,
+        reason="test",
+        risk_score=0.2,
+    )
+    data.update(kw)
+    return OrderProposal(**data)
+
+
+async def _connected(fake: FakeIB | None = None, paper=True) -> tuple[IBKRBroker, FakeIB]:
+    fake = fake or FakeIB()
+    broker = IBKRBroker(paper=paper, ib=fake)
+    await broker.connect()
+    return broker, fake
+
+
+# ── pure helpers ──────────────────────────────────────────────────────────
+
+
+def test_parse_occ_and_back():
+    p = parse_occ("TLT270108C00081000")
+    assert p.root == "TLT" and p.expiry == "20270108" and p.right == "C" and p.strike == 81.0
+    c = Option("TLT", "20270108", 81.0, "C", "SMART")
+    assert to_occ(c) == "TLT270108C00081000"
+    c.localSymbol = "TLT   270108C00081000"
+    assert to_occ(c) == "TLT270108C00081000"
+    assert parse_occ("AAPL") is None
+
+
+def test_fractional_strike_round_trip():
+    p = parse_occ("XLE270122P00060500")
+    assert p.strike == 60.5
+    assert to_occ(Option("XLE", "20270122", 60.5, "P")) == "XLE270122P00060500"
+
+
+def test_paper_account_detection():
+    assert is_paper_account("DU1234567")
+    assert not is_paper_account("U7654321")
+
+
+def test_status_mapping():
+    assert map_status("Filled", 1) == OrderStatus.FILLED
+    assert map_status("Cancelled", 0) == OrderStatus.CANCELED
+    assert map_status("Inactive", 0) == OrderStatus.REJECTED
+    assert map_status("Submitted", 0) == OrderStatus.SUBMITTED
+    assert map_status("Submitted", 1) == OrderStatus.PARTIALLY_FILLED
+    assert map_status("PendingSubmit", 0) == OrderStatus.PENDING
+
+
+# ── safety ────────────────────────────────────────────────────────────────
+
+
+async def test_paper_mode_refuses_live_account():
+    fake = FakeIB(account="U7654321")
+    with pytest.raises(IBKRAccountMismatchError):
+        await IBKRBroker(paper=True, ib=fake).connect()
+    assert not fake.connected
+
+
+async def test_configured_account_must_be_logged_in(monkeypatch):
+    from app.core.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "ibkr_account", "DU9999999")
+    with pytest.raises(IBKRAccountMismatchError):
+        await IBKRBroker(paper=True, ib=FakeIB()).connect()
+
+
+async def test_factory_routes_ibkr_paper_without_live_gates(db, monkeypatch):
+    from app.brokers import factory
+    from app.core.settings import get_settings
+
+    s = get_settings()
+    for k, v in dict(
+        broker="ibkr", ibkr_trading_paper=True, live_trading_enabled=False,
+        live_trading_unlocked=False, trading_mode=TradingMode.AUTO,
+    ).items():
+        monkeypatch.setattr(s, k, v)
+
+    async def fake_connect(self):
+        self._ib = FakeIB()
+        self._ib.connected = True
+        self._account = "DU1234567"
+
+    monkeypatch.setattr(IBKRBroker, "connect", fake_connect)
+    broker = await factory.get_broker()
+    assert broker.name == "ibkr_paper"
+    assert broker.supports_live is False
+    assert s.can_trade_live is False
+
+
+# ── account / positions ───────────────────────────────────────────────────
+
+
+async def test_account_values_converted_from_cad_to_usd():
+    broker, _ = await _connected()
+    acct = await broker.get_account()
+    assert acct.equity == pytest.approx(1000.0)
+    assert acct.cash == pytest.approx(500.0)
+    assert acct.buying_power == pytest.approx(400.0)
+    assert acct.daily_pnl == pytest.approx(-10.0)
+
+
+async def test_option_position_uses_per_share_average_cost():
+    broker, fake = await _connected()
+    fake.items = [
+        SimpleNamespace(
+            contract=Option("TLT", "20270108", 81.0, "C", "SMART", "100", "USD"),
+            position=1.0, marketPrice=0.45, averageCost=41.0,
+            unrealizedPNL=4.0, realizedPNL=0.0,
+        ),
+        SimpleNamespace(
+            contract=Stock("AAPL", "SMART", "USD"), position=0.0, marketPrice=1,
+            averageCost=1, unrealizedPNL=0, realizedPNL=0,
+        ),
+    ]
+    [pos] = await broker.get_positions()
+    assert pos.symbol == "TLT270108C00081000"
+    assert pos.asset_class == AssetClass.OPTION
+    assert pos.avg_price == pytest.approx(0.41)
+    assert pos.market_value == pytest.approx(45.0)
+
+
+# ── orders ────────────────────────────────────────────────────────────────
+
+
+async def test_single_leg_option_limit_order():
+    broker, fake = await _connected()
+    result = await broker.place_order(_proposal())
+    [trade] = fake.placed
+    assert trade.contract.symbol == "TLT" and trade.contract.strike == 81.0
+    assert trade.contract.lastTradeDateOrContractMonth == "20270108"
+    assert trade.order.action == "BUY" and trade.order.orderType == "LMT"
+    assert float(trade.order.lmtPrice) == 0.42 and trade.order.account == "DU1234567"
+    assert trade.order.tif == "DAY" and trade.order.outsideRth is False
+    assert result.id == "555000"
+    assert result.status == OrderStatus.SUBMITTED
+
+
+async def test_credit_spread_becomes_negative_bag_price():
+    broker, fake = await _connected()
+    legs = ["SPY270115P00580000", "SPY270115P00575000"]
+    await broker.place_order(
+        _proposal(
+            symbol=legs[0], legs=legs, limit_price=0.85, estimated_cost=-85.0,
+            est_cost_usd=-85.0, signal_values={"leg_sides": {legs[0]: "sell", legs[1]: "buy"}},
+        )
+    )
+    [trade] = fake.placed
+    assert trade.contract.secType == "BAG"
+    assert [leg.action for leg in trade.contract.comboLegs] == ["SELL", "BUY"]
+    assert float(trade.order.lmtPrice) == -0.85
+
+
+async def test_orders_listed_and_cancelled_by_perm_id():
+    broker, fake = await _connected()
+    placed = await broker.place_order(_proposal())
+    done = Trade(
+        contract=Option("XLE", "20270122", 60.5, "P"),
+        order=Order(permId=777, orderId=3),
+        orderStatus=IBOrderStatus(status="Filled", filled=1, avgFillPrice=1.41),
+    )
+    fake.completed = [done]
+    orders = {o.id: o for o in await broker.get_orders()}
+    assert orders["777"].status == OrderStatus.FILLED
+    assert orders["777"].avg_fill_price == 1.41
+    assert orders["777"].raw["symbol"] == "XLE270122P00060500"
+    assert await broker.cancel_order(placed.id)
+    assert fake.canceled == [555000]
+
+
+async def test_rejected_order_raises():
+    broker, fake = await _connected()
+    original = fake.placeOrder
+
+    def reject(contract, order):
+        trade = original(contract, order)
+        trade.orderStatus.status = "Inactive"
+        return trade
+
+    fake.placeOrder = reject
+    with pytest.raises(RuntimeError, match="rejected"):
+        await broker.place_order(_proposal())

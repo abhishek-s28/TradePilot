@@ -53,7 +53,11 @@ async def get_broker() -> BrokerAdapter:
             await engine.ensure_account()
             _broker = PaperBroker(engine)
     elif s.broker == "ibkr":
-        if not s.can_trade_live:
+        if s.ibkr_trading_paper:
+            from app.brokers.ibkr_broker import IBKRBroker
+
+            _broker = IBKRBroker(paper=True)
+        elif not s.can_trade_live:
             log.warning(
                 "broker.ibkr_blocked_by_safety",
                 live_enabled=s.live_trading_enabled,
@@ -66,7 +70,7 @@ async def get_broker() -> BrokerAdapter:
             _broker = PaperBroker(engine)
         else:
             from app.brokers.ibkr_broker import IBKRBroker
-            _broker = IBKRBroker()
+            _broker = IBKRBroker(paper=False)
     else:
         engine = get_paper_engine()
         await engine.ensure_account()

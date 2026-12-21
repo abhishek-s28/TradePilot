@@ -50,6 +50,9 @@ class Settings(BaseSettings):
     ibkr_port: int = 7497
     ibkr_client_id: int = 1
     ibkr_account: str = ""
+    # true → only ever trade an IBKR paper account (ids start with "D").
+    # Live IBKR additionally needs every gate in can_trade_live.
+    ibkr_trading_paper: bool = True
 
     # Aggressive options-paper defaults. Live trading still requires the
     # separate live gates in can_trade_live.
@@ -123,7 +126,7 @@ class Settings(BaseSettings):
             and self.live_trading_unlocked
             and self.trading_mode in (TradingMode.SEMI_AUTO, TradingMode.AUTO)
             and (
-                self.broker == "ibkr"
+                (self.broker == "ibkr" and not self.ibkr_trading_paper)
                 or (self.broker == "alpaca" and not self.alpaca_trading_paper)
             )
         )
