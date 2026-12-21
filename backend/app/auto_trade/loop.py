@@ -338,14 +338,37 @@ class AutoTradeLoop:
             positions=positions,
         )
 
+        regime_ok = [
+            (name, strat)
+            for name, strat in STRATEGY_REGISTRY.items()
+            if name in _ENTRY_STRATEGY_ALLOWLIST
+            and _strategy_allowed_for_regime(name, regime)
+        ]
+        eligible = [
+            (name, strat)
+            for name, strat in regime_ok
+            if getattr(strat, "min_equity", 0.0) <= account.equity
+        ]
+        if regime_ok and not eligible:
+            # Previously this skipped every strategy silently, so the bot looked
+            # alive but never proposed anything once equity fell below the floor.
+            lowest = min(getattr(s, "min_equity", 0.0) for _, s in regime_ok)
+            log.warning(
+                "auto_trade_loop.equity_below_strategy_minimum",
+                equity=round(account.equity, 2),
+                lowest_strategy_min_equity=lowest,
+                regime=regime,
+            )
+            return {
+                "skipped": True,
+                "reason": "equity_below_strategy_minimum",
+                "equity": account.equity,
+                "lowest_strategy_min_equity": lowest,
+                "regime": regime,
+            }
+
         for symbol in symbols:
-            for strategy_name, strategy in STRATEGY_REGISTRY.items():
-                if strategy_name not in _ENTRY_STRATEGY_ALLOWLIST:
-                    continue
-                if not _strategy_allowed_for_regime(strategy_name, regime):
-                    continue
-                if getattr(strategy, "min_equity", 0.0) > account.equity:
-                    continue
+            for strategy_name, strategy in eligible:
                 try:
                     found = await strategy.scan(symbol, account_ctx, provider)
                     # Filter by regime-adjusted confidence floor before extending
@@ -373,7 +396,24 @@ class AutoTradeLoop:
         proposals = _dedupe_by_underlying(proposals)
         submitted = 0
         rejected = 0
+        # Alpaca reserves buying power for each open limit order, but our
+        # account snapshot was taken before this cycle. Track it locally so we
+        # stop submitting once the cash is committed instead of collecting
+        # "insufficient options buying power" rejections.
+        remaining_buying_power = float(account.buying_power or 0.0)
         for proposal in proposals:
+            cost = max(0.0, float(proposal.est_cost_usd or 0.0))
+            if cost > remaining_buying_power:
+                log.info(
+                    "auto_trade_loop.rejected",
+                    strategy=proposal.strategy_name,
+                    symbol=proposal.symbol,
+                    reason="insufficient_buying_power",
+                    est_cost_usd=round(cost, 2),
+                    remaining_buying_power=round(remaining_buying_power, 2),
+                )
+                rejected += 1
+                continue
             if submitted >= effective_max_entries:
                 log.info(
                     "auto_trade_loop.rejected",
@@ -429,6 +469,7 @@ class AutoTradeLoop:
                     },
                 )
                 submitted += 1
+                remaining_buying_power -= cost
                 state.trades_today += 1
                 if proposal.symbol:
                     state.pending_symbols.add(proposal.symbol)
@@ -441,7 +482,12 @@ class AutoTradeLoop:
                     symbol=proposal.symbol,
                     error=str(exc),
                 )
-                await self._reconnect_with_backoff()
+                # Only rebuild the broker on connection trouble. A business
+                # rejection (e.g. insufficient buying power) used to trigger a
+                # reset here, which disconnected the adapter this loop still
+                # held and broke every remaining submit in the cycle.
+                if _is_connection_error(exc):
+                    broker = await self._reconnect_with_backoff()
 
         return {
             "skipped": False,
@@ -665,6 +711,16 @@ def _to_domain_order(proposal: OrderProposal, risk_score: float) -> DomainOrderP
         confidence=proposal.confidence,
         reason=proposal.reason,
         risk_score=risk_score,
+    )
+
+
+def _is_connection_error(exc: Exception) -> bool:
+    if isinstance(exc, (ConnectionError, TimeoutError, asyncio.TimeoutError)):
+        return True
+    text = str(exc).lower()
+    return any(
+        marker in text
+        for marker in ("not connected", "connection", "timed out", "timeout")
     )
 
 

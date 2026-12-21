@@ -65,8 +65,10 @@ if launchctl print "gui/$UID_NUM/$LABEL" >/dev/null 2>&1; then
   launchctl bootout "gui/$UID_NUM/$LABEL" >/dev/null 2>&1 || true
 fi
 
-launchctl bootstrap "gui/$UID_NUM" "$PLIST"
+# Enable BEFORE bootstrap: a service left "disabled" (e.g. toggled off in
+# System Settings > Login Items) makes bootstrap fail with "5: Input/output error".
 launchctl enable "gui/$UID_NUM/$LABEL"
+launchctl bootstrap "gui/$UID_NUM" "$PLIST"
 launchctl kickstart -k "gui/$UID_NUM/$LABEL"
 
 echo "Installed and started $LABEL"

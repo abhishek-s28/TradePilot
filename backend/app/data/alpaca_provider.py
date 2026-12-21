@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import time
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
@@ -25,6 +26,8 @@ if TYPE_CHECKING:
     pass
 
 log = get_logger(__name__)
+
+_CHAIN_TTL_SECONDS = 25.0
 
 _TF_MAP = {
     "1m":  ("Minute", 1),
@@ -220,6 +223,28 @@ class AlpacaMarketDataProvider(MarketDataProvider):
         underlying: str,
         expiration: datetime | None = None,
         spot: float = 0.0,
+    ) -> list[OptionContract]:
+        # Several strategies request the same chain for the same symbol within
+        # one scan cycle. OptionContract is frozen, so sharing results is safe.
+        key = (underlying, expiration.date() if expiration else None, round(spot, 2))
+        cache = self.__dict__.setdefault("_chain_cache", {})
+        hit = cache.get(key)
+        now_mono = time.monotonic()
+        if hit and now_mono - hit[0] < _CHAIN_TTL_SECONDS:
+            return list(hit[1])
+        out = await self._fetch_options_chain(underlying, expiration, spot)
+        cache[key] = (now_mono, out)
+        if len(cache) > 500:
+            for k, (ts, _) in list(cache.items()):
+                if now_mono - ts >= _CHAIN_TTL_SECONDS:
+                    del cache[k]
+        return list(out)
+
+    async def _fetch_options_chain(
+        self,
+        underlying: str,
+        expiration: datetime | None,
+        spot: float,
     ) -> list[OptionContract]:
         from alpaca.trading.requests import GetOptionContractsRequest
 

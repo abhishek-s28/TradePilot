@@ -257,7 +257,7 @@ class ZeroDTEScalp(BaseStrategy):
 
     def __init__(self) -> None:
         super().__init__(
-            "zero_dte_scalp", min_equity=500,
+            "zero_dte_scalp", min_equity=300,
             stop_loss_pct=0.35, take_profit_pct=0.40, min_hold_minutes=2.0,
         )
 
@@ -344,7 +344,7 @@ class WeeklyMomentum(BaseStrategy):
     """
 
     def __init__(self) -> None:
-        super().__init__("weekly_momentum", min_equity=500)
+        super().__init__("weekly_momentum", min_equity=300)
 
     async def scan(self, underlying: str, account, market) -> list[OrderProposal]:
         if underlying not in _WEEKLY_ELIGIBLE:
@@ -425,7 +425,7 @@ class WeeklyMomentum(BaseStrategy):
 
 class LongDirectional(BaseStrategy):
     def __init__(self) -> None:
-        super().__init__("long_directional", min_equity=500)
+        super().__init__("long_directional", min_equity=300)
 
     async def scan(self, underlying: str, account, market) -> list[OrderProposal]:
         if await _should_skip_long_option(market, underlying):
@@ -476,7 +476,7 @@ class NewsCatalyst(BaseStrategy):
     MACRO_SYMBOLS = ("SPY", "QQQ")
 
     def __init__(self) -> None:
-        super().__init__("news_catalyst", min_equity=500)
+        super().__init__("news_catalyst", min_equity=300)
 
     async def scan(self, underlying: str, account, market) -> list[OrderProposal]:
         if await _should_skip_long_option(market, underlying):
@@ -881,7 +881,7 @@ class VolatilityBreakout(BaseStrategy):
     """
 
     def __init__(self) -> None:
-        super().__init__("volatility_breakout", min_equity=500)
+        super().__init__("volatility_breakout", min_equity=300)
 
     async def scan(self, underlying: str, account, market) -> list[OrderProposal]:
         if await _should_skip_long_option(market, underlying):
@@ -956,7 +956,7 @@ class MeanReversionOptions(BaseStrategy):
     """
 
     def __init__(self) -> None:
-        super().__init__("mean_reversion_options", min_equity=500)
+        super().__init__("mean_reversion_options", min_equity=300)
 
     async def scan(self, underlying: str, account, market) -> list[OrderProposal]:
         if await _should_skip_long_option(market, underlying):
@@ -1023,7 +1023,7 @@ class SupplyDemandReversal(BaseStrategy):
     """
 
     def __init__(self) -> None:
-        super().__init__("supply_demand_reversal", min_equity=500, min_hold_minutes=5.0)
+        super().__init__("supply_demand_reversal", min_equity=300, min_hold_minutes=5.0)
 
     async def scan(self, underlying: str, account, market) -> list[OrderProposal]:
         if await _should_skip_long_option(market, underlying):
@@ -1362,7 +1362,30 @@ def stock_asset_class():
     return AssetClass.STOCK
 
 
+_BARS_TTL_SECONDS = 25.0
+
+
 async def _bars(market, symbol: str) -> pd.DataFrame:
+    # Every entry strategy scans the same symbol back-to-back; share one 5-min
+    # bar fetch per symbol per scan cycle instead of re-downloading 12 times.
+    # The cache lives on the provider instance so separate providers never mix.
+    cache = getattr(market, "_strategy_bars_cache", None)
+    if cache is None:
+        cache = {}
+        try:
+            setattr(market, "_strategy_bars_cache", cache)
+        except Exception:  # noqa: BLE001 - provider without attribute support
+            pass
+    hit = cache.get(symbol)
+    now_mono = time.monotonic()
+    if hit and now_mono - hit[0] < _BARS_TTL_SECONDS:
+        return hit[1].copy()
+    df = await _fetch_bars(market, symbol)
+    cache[symbol] = (now_mono, df)
+    return df.copy()
+
+
+async def _fetch_bars(market, symbol: str) -> pd.DataFrame:
     end = datetime.now(timezone.utc)
     start = end - timedelta(days=20)
     bars: list[Bar] = await market.get_bars(symbol, "5Min", start, end)
@@ -1726,7 +1749,7 @@ class InsiderBuySignal(BaseStrategy):
     LOOKBACK_DAYS = 5
 
     def __init__(self) -> None:
-        super().__init__("insider_buy_signal", min_equity=500)
+        super().__init__("insider_buy_signal", min_equity=300)
 
     async def scan(self, underlying: str, account, market) -> list[OrderProposal]:
         if await _should_skip_long_option(market, underlying):
@@ -1802,7 +1825,7 @@ class AnalystUpgrade(BaseStrategy):
     })
 
     def __init__(self) -> None:
-        super().__init__("analyst_upgrade", min_equity=500)
+        super().__init__("analyst_upgrade", min_equity=300)
 
     async def scan(self, underlying: str, account, market) -> list[OrderProposal]:
         if await _should_skip_long_option(market, underlying):
@@ -1878,7 +1901,7 @@ class VWAPBounce(BaseStrategy):
 
     def __init__(self) -> None:
         super().__init__(
-            "vwap_bounce", min_equity=500,
+            "vwap_bounce", min_equity=300,
             stop_loss_pct=0.30, take_profit_pct=0.35, min_hold_minutes=2.0,
         )
 
@@ -1977,7 +2000,7 @@ class RSIPullback(BaseStrategy):
 
     def __init__(self) -> None:
         super().__init__(
-            "rsi_pullback", min_equity=500,
+            "rsi_pullback", min_equity=300,
             stop_loss_pct=0.35, take_profit_pct=0.40, min_hold_minutes=3.0,
         )
 
@@ -2062,7 +2085,7 @@ class MomentumScalp(BaseStrategy):
 
     def __init__(self) -> None:
         super().__init__(
-            "momentum_scalp", min_equity=500,
+            "momentum_scalp", min_equity=300,
             stop_loss_pct=0.30, take_profit_pct=0.35, min_hold_minutes=2.0,
         )
 
@@ -2152,7 +2175,7 @@ class OpeningDrive(BaseStrategy):
 
     def __init__(self) -> None:
         super().__init__(
-            "opening_drive", min_equity=500,
+            "opening_drive", min_equity=300,
             stop_loss_pct=0.30, take_profit_pct=0.50, min_hold_minutes=3.0,
         )
 
@@ -2246,7 +2269,7 @@ class ConsolidationBreakout(BaseStrategy):
 
     def __init__(self) -> None:
         super().__init__(
-            "consolidation_breakout", min_equity=500,
+            "consolidation_breakout", min_equity=300,
             stop_loss_pct=0.30, take_profit_pct=0.55, min_hold_minutes=3.0,
         )
 
@@ -2351,7 +2374,7 @@ class MACDPowerCross(BaseStrategy):
 
     def __init__(self) -> None:
         super().__init__(
-            "macd_power_cross", min_equity=500,
+            "macd_power_cross", min_equity=300,
             stop_loss_pct=0.30, take_profit_pct=0.50, min_hold_minutes=5.0,
         )
 
@@ -2464,7 +2487,7 @@ class MultiConfluence(BaseStrategy):
 
     def __init__(self) -> None:
         super().__init__(
-            "multi_confluence", min_equity=500,
+            "multi_confluence", min_equity=300,
             stop_loss_pct=0.25, take_profit_pct=0.60, min_hold_minutes=5.0,
         )
 
