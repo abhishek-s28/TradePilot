@@ -17,6 +17,7 @@ import pandas as pd
 from sqlalchemy import select
 
 from app.auto_trade.option_exit import OptionExitDecision, evaluate_option_exit
+from app.auto_trade.quote_guard import check_option_quotes
 from app.auto_trade.watchlist import derived_watchlist
 from app.brokers.base import BrokerAdapter, BrokerOrder
 from app.brokers.factory import get_broker, reset_broker
@@ -402,18 +403,6 @@ class AutoTradeLoop:
         # "insufficient options buying power" rejections.
         remaining_buying_power = float(account.buying_power or 0.0)
         for proposal in proposals:
-            cost = max(0.0, float(proposal.est_cost_usd or 0.0))
-            if cost > remaining_buying_power:
-                log.info(
-                    "auto_trade_loop.rejected",
-                    strategy=proposal.strategy_name,
-                    symbol=proposal.symbol,
-                    reason="insufficient_buying_power",
-                    est_cost_usd=round(cost, 2),
-                    remaining_buying_power=round(remaining_buying_power, 2),
-                )
-                rejected += 1
-                continue
             if submitted >= effective_max_entries:
                 log.info(
                     "auto_trade_loop.rejected",
@@ -429,6 +418,32 @@ class AutoTradeLoop:
                     strategy=proposal.strategy_name,
                     symbol=proposal.symbol,
                     reason="open_position_cap",
+                )
+                rejected += 1
+                continue
+
+            quote = await check_option_quotes(
+                proposal, provider, self.settings.risk_max_option_spread_pct
+            )
+            if not quote.ok:
+                log.info(
+                    "auto_trade_loop.rejected",
+                    strategy=proposal.strategy_name,
+                    symbol=proposal.symbol,
+                    reason=quote.reason,
+                )
+                rejected += 1
+                continue
+            proposal = quote.proposal
+            cost = max(0.0, float(proposal.est_cost_usd or 0.0))
+            if cost > remaining_buying_power:
+                log.info(
+                    "auto_trade_loop.rejected",
+                    strategy=proposal.strategy_name,
+                    symbol=proposal.symbol,
+                    reason="insufficient_buying_power",
+                    est_cost_usd=round(cost, 2),
+                    remaining_buying_power=round(remaining_buying_power, 2),
                 )
                 rejected += 1
                 continue
@@ -470,6 +485,7 @@ class AutoTradeLoop:
                 )
                 submitted += 1
                 remaining_buying_power -= cost
+                state.committed_cost_usd += cost
                 state.trades_today += 1
                 if proposal.symbol:
                     state.pending_symbols.add(proposal.symbol)

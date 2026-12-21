@@ -181,9 +181,11 @@ def test_regime_unknown_with_short_data():
     assert detect_regime(df) == "unknown"
 
 
-def test_small_paper_account_allows_five_hundred_dollar_option_when_funded():
+def test_option_budget_capped_at_per_trade_pct_of_equity():
+    # RISK_MAX_TRADE_PCT_EQUITY defaults to 15%: a $702 account may spend at
+    # most ~$105 on one option instead of nearly the whole account.
     account = SimpleNamespace(equity=701.96, buying_power=701.96)
-    assert _long_option_budget(account) == 500.0
+    assert _long_option_budget(account) == 105.29
 
     oversized_option = OrderProposal(
         strategy_name="weekly_momentum",
@@ -208,17 +210,22 @@ def test_small_paper_account_allows_five_hundred_dollar_option_when_funded():
         asset_class=AssetClass.OPTION,
         side=Side.BUY,
         qty=1,
-        max_risk_usd=500.0,
-        est_cost_usd=500.0,
+        max_risk_usd=100.0,
+        est_cost_usd=100.0,
         confidence=0.73,
         signal_values={},
     )
     assert _option_affordable_for_account(affordable_option, account)
 
+    too_big_for_pct_cap = affordable_option.__class__(
+        **{**affordable_option.__dict__, "max_risk_usd": 250.0, "est_cost_usd": 250.0}
+    )
+    assert not _option_affordable_for_account(too_big_for_pct_cap, account)
+
 
 def test_option_budget_still_respects_buying_power():
-    account = SimpleNamespace(equity=701.96, buying_power=347.38)
-    assert _long_option_budget(account) == 312.64
+    account = SimpleNamespace(equity=701.96, buying_power=60.0)
+    assert _long_option_budget(account) == 54.0
 
 
 async def test_affordable_selector_steps_down_to_budget_contract():

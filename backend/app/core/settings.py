@@ -59,6 +59,14 @@ class Settings(BaseSettings):
     risk_max_trades_per_day: int = 80
     risk_max_option_premium_usd: float = 500.0
     risk_cooldown_after_losses: int = 3
+    # Position sizing as a share of account equity. One new trade may cost at
+    # most RISK_MAX_TRADE_PCT_EQUITY; open positions plus orders committed this
+    # cycle may total at most RISK_MAX_TOTAL_EXPOSURE_PCT_EQUITY.
+    risk_max_trade_pct_equity: float = 0.15
+    risk_max_total_exposure_pct_equity: float = 0.50
+    # Entry orders need a real two-sided option quote no wider than this share
+    # of mid. Prices are never synthesized for orders.
+    risk_max_option_spread_pct: float = 0.25
 
     # Autonomous trading cadence + session policy
     auto_trade_regular_hours: bool = True

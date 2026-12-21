@@ -299,9 +299,9 @@ class AlpacaMarketDataProvider(MarketDataProvider):
             )
             dte = max(0, (expiry - now_utc).days)
 
-            # Synthesize bid/ask when paper API returns no quote (very common).
-            if bid <= 0 and ask <= 0 and spot > 0:
-                bid, ask = _estimate_option_price(spot, strike, dte, right)
+            # No quote → leave bid/ask at 0 so strategies skip the contract.
+            # (Model-estimated prices used to fill the gap and became limit
+            # prices for orders that never filled.)
 
             est_delta = _estimate_delta(spot, strike, dte, right) if spot > 0 else None
 
@@ -336,11 +336,8 @@ class AlpacaMarketDataProvider(MarketDataProvider):
         from app.data.mock_provider import MockMarketDataProvider
         under, exp, right, strike = MockMarketDataProvider._parse_occ(occ_symbol)
 
-        # Synthesize price if quote missing
-        if bid <= 0 and ask <= 0:
-            now_utc = datetime.now(timezone.utc)
-            dte = max(0, (exp - now_utc).days)
-            bid, ask = _estimate_option_price(0.0, strike, dte, right)
+        # Missing quote stays 0/0: callers must treat it as "no market",
+        # never as a price.
 
         return OptionContract(
             symbol=occ_symbol, underlying=under, expiration=exp,

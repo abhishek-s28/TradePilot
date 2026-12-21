@@ -1614,9 +1614,17 @@ def _long_option_budget(account) -> float:
     buying_power = max(float(getattr(account, "buying_power", 0.0) or 0.0), 0.0)
     if equity <= 0:
         return 0.0
+    from app.core.settings import get_settings
+
+    # Pick contracts that fit the same per-trade cap RiskManager enforces, so
+    # we don't propose trades that are certain to be rejected for size.
+    per_trade_cap = equity * get_settings().risk_max_trade_pct_equity
     max_trade_loss = min(500.0, max(equity, 50.0))
     max_option_premium = min(500.0, max(equity, 50.0))
-    return round(max(0.0, min(max_trade_loss, max_option_premium, buying_power * 0.90)), 2)
+    return round(
+        max(0.0, min(max_trade_loss, max_option_premium, per_trade_cap, buying_power * 0.90)),
+        2,
+    )
 
 
 def _option_affordable_for_account(proposal: OrderProposal, account) -> bool:
