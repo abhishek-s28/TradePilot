@@ -9,6 +9,7 @@ favourable and pulls back when they are not.
 from __future__ import annotations
 
 import asyncio
+import time as time_mod
 from datetime import datetime, time, timedelta, timezone
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -18,6 +19,7 @@ from sqlalchemy import select
 
 from app.auto_trade.option_exit import OptionExitDecision, evaluate_option_exit
 from app.auto_trade.quote_guard import check_option_quotes
+from app.services.order_sync import sync_orders
 from app.auto_trade.watchlist import derived_watchlist
 from app.brokers.base import BrokerAdapter, BrokerOrder
 from app.brokers.factory import get_broker, reset_broker
@@ -152,6 +154,8 @@ _PREMIUM_BUYING_STRATEGIES = frozenset({
     "multi_confluence",
 })
 
+_ORDER_SYNC_INTERVAL_SECONDS = 60.0
+
 _SHORT_DTE_STRATEGIES = frozenset({
     "zero_dte_scalp", "vwap_bounce", "rsi_pullback", "momentum_scalp",
 })
@@ -220,12 +224,20 @@ class AutoTradeLoop:
                 pass
 
     async def _run_exits(self) -> None:
+        last_sync = 0.0
         while not self._stopping.is_set():
             try:
                 await self.exit_check()
             except Exception as exc:  # noqa: BLE001
                 log.error("auto_trade_loop.exit_failed", error=str(exc))
                 await self._reconnect_with_backoff()
+
+            if time_mod.monotonic() - last_sync >= _ORDER_SYNC_INTERVAL_SECONDS:
+                last_sync = time_mod.monotonic()
+                try:
+                    await sync_orders(await get_broker())
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("auto_trade_loop.order_sync_failed", error=str(exc))
 
             try:
                 await asyncio.wait_for(
