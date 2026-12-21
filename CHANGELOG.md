@@ -11,6 +11,9 @@ tagged `vX.Y.Z` on GitHub.
   orders from OCC symbols, cancel, close. Paper by default
   (`IBKR_TRADING_PAPER=true`), and refuses to trade a non-paper account in
   paper mode. See `IBKR_SETUP.md`.
+- CAD (or other non-USD) IBKR accounts: account values converted with IBKR's
+  USD rate, or its USD.<base> midpoint when the account holds no USD; trades
+  are not sized when no rate is available.
 - Pre-submit quote check: option entries need a real two-sided quote within
   `RISK_MAX_OPTION_SPREAD_PCT`; single-leg buys are re-priced from it.
 - Percent-of-equity sizing: `RISK_MAX_TRADE_PCT_EQUITY` (15%) and

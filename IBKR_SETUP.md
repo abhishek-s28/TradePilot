@@ -49,6 +49,8 @@ subject to pattern-day-trader limits.
 ## Notes
 - IBKR Canada accounts report in CAD; the adapter converts account values to
   USD with IBKR's own exchange rate so sizing matches USD option prices.
+- With real money, buying USD options from a CAD-only account borrows USD on
+  margin (interest) unless you convert CAD→USD first in IBKR.
 - Option prices are rounded to $0.01 under $3 and $0.05 above. A few
   non-penny-program contracts need $0.05 below $3; IBKR rejects those orders
   and the bot logs the rejection.

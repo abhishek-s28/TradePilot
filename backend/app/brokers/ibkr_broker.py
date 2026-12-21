@@ -41,6 +41,7 @@ log = get_logger(__name__)
 _OCC = re.compile(r"^(?P<root>[A-Z.]{1,6})(?P<date>\d{6})(?P<right>[CP])(?P<strike>\d{8})$")
 # permId is assigned by IBKR shortly after submit; wait this long for it.
 _PERM_ID_WAIT_SECONDS = 3.0
+_FX_TTL_SECONDS = 3600.0
 
 
 class NotYetEnabledError(RuntimeError):
@@ -111,6 +112,7 @@ class IBKRBroker(BrokerAdapter):
         self._ib = ib  # injectable for tests
         self._account = ""
         self._pnl = None
+        self._fx: tuple[str, float, float] | None = None  # (base, fetched_at, rate)
         self.name = "ibkr_paper" if paper else "ibkr_live"
         self.supports_live = not paper
 
@@ -179,7 +181,8 @@ class IBKRBroker(BrokerAdapter):
         ib = self._require()
         values = await ib.accountSummaryAsync(self._account)
         tags = {v.tag: v for v in values if v.account in ("", self._account)}
-        usd = self._usd_rate()
+        base = tags["NetLiquidation"].currency if "NetLiquidation" in tags else "USD"
+        usd = await self._usd_rate(base)
 
         def amount(tag: str) -> float:
             v = tags.get(tag)
@@ -200,20 +203,50 @@ class IBKRBroker(BrokerAdapter):
             open_positions=len(positions),
         )
 
-    def _usd_rate(self) -> float:
+    async def _usd_rate(self, base: str) -> float:
         """Base-currency units per USD (1.0 for a USD-based account).
 
         IBKR Canada accounts usually report in CAD while the bot trades USD
-        contracts, so account values are converted to USD for sizing.
+        contracts, so account values are converted to USD for sizing. IBKR
+        only reports a USD ExchangeRate once the account holds USD, so fall
+        back to IBKR's own USD.<base> midpoint (cached for an hour). If no
+        rate can be found we refuse to size trades rather than guess.
         """
+        if not base or base.upper() in ("USD", "BASE"):
+            return 1.0
         for v in self._ib.accountValues(self._account):
-            if v.tag == "ExchangeRate" and v.currency == "USD":
-                try:
-                    rate = float(v.value)
-                    return rate if rate > 0 else 1.0
-                except ValueError:
-                    return 1.0
-        return 1.0
+            if v.tag in ("ExchangeRate", "$LEDGER-ExchangeRate") and v.currency == "USD":
+                rate = _positive(v.value)
+                if rate:
+                    return rate
+        now = asyncio.get_running_loop().time()
+        if self._fx and self._fx[0] == base and now - self._fx[1] < _FX_TTL_SECONDS:
+            return self._fx[2]
+        rate = await self._fetch_fx(base)
+        if not rate:
+            raise RuntimeError(
+                f"Cannot convert {base} account values to USD (no IBKR FX rate); "
+                "refusing to size trades."
+            )
+        self._fx = (base, now, rate)
+        return rate
+
+    async def _fetch_fx(self, base: str) -> float | None:
+        from ib_async import Forex
+
+        try:
+            bars = await self._ib.reqHistoricalDataAsync(
+                Forex(f"USD{base.upper()}"),
+                endDateTime="",
+                durationStr="2 D",
+                barSizeSetting="1 hour",
+                whatToShow="MIDPOINT",
+                useRTH=False,
+            )
+        except Exception as exc:  # noqa: BLE001
+            log.warning("ibkr.fx_fetch_failed", base=base, error=str(exc))
+            return None
+        return _positive(bars[-1].close) if bars else None
 
     async def get_positions(self) -> list[Position]:
         ib = self._require()
@@ -422,6 +455,14 @@ def _must(contract: Any, label: str):
     if contract is None or not getattr(contract, "conId", 0):
         raise ValueError(f"IBKR could not resolve contract for {label}")
     return contract
+
+
+def _positive(value: Any) -> float | None:
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return None
+    return f if f > 0 and _finite(f) else None
 
 
 def _finite(value: Any) -> bool:

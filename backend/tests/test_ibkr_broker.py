@@ -19,7 +19,8 @@ from app.models.domain import AssetClass, OrderProposal, OrderStatus, OrderType,
 
 
 class FakeIB:
-    def __init__(self, account="DU1234567", rate="1.37"):
+    def __init__(self, account="DU1234567", rate="1.37", fx_close=True):
+        self.fx_close = fx_close
         self.connected = False
         self.account = account
         self.rate = rate
@@ -50,7 +51,14 @@ class FakeIB:
         return [v("NetLiquidation", "1370"), v("TotalCashValue", "685"), v("AvailableFunds", "548")]
 
     def accountValues(self, account):
+        if self.rate is None:
+            return []
         return [SimpleNamespace(tag="ExchangeRate", currency="USD", value=self.rate)]
+
+    async def reqHistoricalDataAsync(self, contract, **kw):
+        self.fx_requests = getattr(self, "fx_requests", 0) + 1
+        assert contract.symbol == "USD" and contract.currency == "CAD"
+        return [SimpleNamespace(close=1.25)] if self.fx_close else []
 
     def portfolio(self, account):
         return self.items
@@ -189,6 +197,21 @@ async def test_account_values_converted_from_cad_to_usd():
     assert acct.cash == pytest.approx(500.0)
     assert acct.buying_power == pytest.approx(400.0)
     assert acct.daily_pnl == pytest.approx(-10.0)
+
+
+async def test_cad_only_account_fetches_usdcad_and_caches_it():
+    # A fresh CAD account holds no USD, so IBKR reports no USD exchange rate.
+    broker, fake = await _connected(FakeIB(rate=None))
+    acct = await broker.get_account()
+    assert acct.equity == pytest.approx(1370 / 1.25)
+    await broker.get_account()
+    assert fake.fx_requests == 1
+
+
+async def test_refuses_to_size_without_any_fx_rate():
+    broker, _ = await _connected(FakeIB(rate=None, fx_close=False))
+    with pytest.raises(RuntimeError, match="refusing to size"):
+        await broker.get_account()
 
 
 async def test_option_position_uses_per_share_average_cost():
