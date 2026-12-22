@@ -23,8 +23,9 @@ tagged `vX.Y.Z` on GitHub.
 ### Changed
 - 18 of the day's orders are kept back for share trades near the close (was 8).
 - ETF dips are bought in the closing auction on IBKR, at the price the test
-  used. The first limit order, on 22 December, did not fill although the market
-  traded below its price. After 3:49pm, and on Alpaca, limit orders are used.
+  used. The first limit order, on 22 December, filled 12 minutes late on the
+  paper account although the market had traded below its price. After 3:49pm,
+  and on Alpaca, limit orders are used.
 
 ### Tested and not added
 - Opening-range breakouts on the 20 busiest stocks each morning, gap trades and
