@@ -104,3 +104,13 @@ def test_gate_results_need_enough_trades_to_count():
     few, many = ({r.strategy: r for r in summarize_by_strategy(winner(n), OPEN, OPEN)} for n in (5, 40))
     assert few["long_directional"].expectancy == 0 < many["long_directional"].expectancy
     assert many["vwap_bounce"].expectancy == 0                  # never traded: not proven
+
+
+def test_replay_never_runs_strategies_that_read_live_data(monkeypatch):
+    from app.backtest import harness, replay
+
+    ran = {}
+    monkeypatch.setattr(replay, "generate_signals", lambda market, strategies, **kw: ran.update(strategies) or [])
+    monkeypatch.setattr("logging.disable", lambda *a: None)
+    assert harness._replay("XYZ", _bars(), _daily()) == []
+    assert "long_directional" in ran and not harness._NOT_REPLAYABLE & set(ran)

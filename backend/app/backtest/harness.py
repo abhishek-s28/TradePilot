@@ -23,6 +23,16 @@ ARTIFACT_DIR = Path(__file__).resolve().parent / "artifacts"
 ARTIFACT_DIR.mkdir(exist_ok=True)
 _SPREAD_PCT = 0.05            # typical bid/ask spread on the watchlist's near-the-money options
 _MIN_TRADES = 30              # fewer than this proves nothing
+_WARMUP_BARS = 500
+_SLICES = 4
+# Can't be replayed honestly, so they are reported with 0 trades (not proven):
+# insider_buy_signal looks up today's SEC filings, the news strategies need the
+# headlines of the day, and the rest are multi-leg structures.
+_NOT_REPLAYABLE = frozenset({
+    "insider_buy_signal", "news_catalyst", "analyst_upgrade", "bull_call_spread", "bear_put_spread",
+    "bull_put_spread", "bear_call_spread", "iron_condor", "iron_butterfly", "calendar_spread",
+    "iv_crush_strangle",
+})
 
 
 @dataclass
@@ -52,8 +62,10 @@ async def backtest_enabled_strategies(*symbols: str, days: int = 180) -> list[Ba
     # Separate processes: the replay freezes the strategy module's clock, which
     # must never happen inside a process that is also trading.
     loop = asyncio.get_running_loop()
-    with ProcessPoolExecutor(min(4, len(data)), mp_context=multiprocessing.get_context("spawn")) as pool:
-        parts = await asyncio.gather(*(loop.run_in_executor(pool, _replay, s, *d) for s, d in data.items()))
+    with ProcessPoolExecutor(4, mp_context=multiprocessing.get_context("spawn")) as pool:
+        parts = await asyncio.gather(*(
+            loop.run_in_executor(pool, _replay, s, *d, i) for s, d in data.items() for i in range(_SLICES)
+        ))
     trades = [t for part in parts for t in part]
     results = summarize_by_strategy(trades, end - timedelta(days=days), end)
     (ARTIFACT_DIR / "backtest_results.json").write_text(json.dumps([asdict(r) for r in results], indent=2))
@@ -65,7 +77,8 @@ def _frame(bars) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=["t", "open", "high", "low", "close", "volume"]).set_index("t")
 
 
-def _replay(symbol: str, intraday: pd.DataFrame, daily: pd.DataFrame) -> list:
+def _replay(symbol: str, intraday: pd.DataFrame, daily: pd.DataFrame, part: int = 0) -> list:
+    """Trades from one of `_SLICES` consecutive slices of the price history."""
     import logging
 
     from app.auto_trade.option_exit import evaluate_option_exit
@@ -79,8 +92,14 @@ def _replay(symbol: str, intraday: pd.DataFrame, daily: pd.DataFrame) -> list:
         return evaluate_option_exit(position, opened_at=opened_at, previous_peak_pnl_pct=peak, now=now,
                                     time_exits=settings.option_time_exits_enabled)
 
-    signals = generate_signals(ReplayMarket(symbol, intraday, daily), _strategies(), every=3)
-    signals = [s for s in signals if s.confidence >= settings.auto_trade_regular_min_confidence]
+    size = len(intraday)
+    begin, stop = size * part // _SLICES, size * (part + 1) // _SLICES
+    bars = intraday.iloc[max(0, begin - _WARMUP_BARS): stop]
+    strategies = {k: v for k, v in _strategies().items() if k not in _NOT_REPLAYABLE}
+    signals = generate_signals(ReplayMarket(symbol, bars, daily), strategies, every=3)
+    since = intraday.index[begin]          # the warm-up belongs to the previous slice
+    signals = [s for s in signals
+               if s.at > since and s.confidence >= settings.auto_trade_regular_min_confidence]
     return non_overlapping(signals, lambda s: simulate(s, intraday, _SPREAD_PCT, ExitPolicy(decide)))
 
 
