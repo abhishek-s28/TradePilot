@@ -77,6 +77,11 @@ class FakeIB:
             c.conId = 1000 + i
         return list(contracts)
 
+    executions: list = []
+
+    async def reqExecutionsAsync(self):
+        return list(self.executions)
+
     def placeOrder(self, contract, order):
         order.clientId = 1
         order.orderId = 10 + len(self.placed)
@@ -335,3 +340,25 @@ async def test_unanswered_account_request_raises_timeout(monkeypatch):
     fake.accountSummaryAsync = never
     with pytest.raises(TimeoutError, match="account summary"):
         await broker.get_account()
+
+
+async def test_fill_learned_from_executions_when_order_requests_are_unanswered():
+    from datetime import datetime, timezone
+
+    broker, fake = await _connected()
+    # Order placed by an earlier process: not in ib.trades(), only a fill.
+    fake.executions = [
+        SimpleNamespace(
+            contract=Option("TSLA", "20270108", 420.0, "C"),
+            execution=SimpleNamespace(
+                orderId=15, clientId=1, permId=99, cumQty=1, avgPrice=3.7,
+                time=datetime(2026, 12, 22, 15, 44, 59, tzinfo=timezone.utc),
+            ),
+        )
+    ]
+    orders = {o.id: o for o in await broker.get_orders()}
+    o = orders["oid-1-15"]
+    assert o.status == OrderStatus.FILLED
+    assert o.filled_qty == 1 and o.avg_fill_price == 3.7
+    assert o.raw["symbol"] == "TSLA270108C00420000"
+    assert o.raw["filled_at"].startswith("2026-12-22T15:44:59")

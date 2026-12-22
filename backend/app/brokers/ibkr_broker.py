@@ -307,7 +307,54 @@ class IBKRBroker(BrokerAdapter):
         for t in list(ib.trades()) + completed:
             order = _order_from_trade(t)
             trades[order.id] = order
+        # Some Gateway sessions never answer open/completed-order requests,
+        # but executions still come back: use fills to learn about orders
+        # this connection didn't see (e.g. placed before a restart).
+        for order in await self._orders_from_executions():
+            known = trades.get(order.id)
+            if known is None or (
+                known.status not in (OrderStatus.FILLED, OrderStatus.CANCELED)
+                and order.filled_qty > known.filled_qty
+            ):
+                trades[order.id] = order
         return list(trades.values())
+
+    async def _orders_from_executions(self) -> list[BrokerOrder]:
+        try:
+            fills = list(await _timed(self._ib.reqExecutionsAsync(), "executions"))
+        except TimeoutError as exc:
+            log.warning("ibkr.executions_unavailable", error=str(exc))
+            return []
+        latest: dict[str, Any] = {}
+        for f in fills:
+            ex = f.execution
+            if not ex.orderId:
+                continue
+            key = f"oid-{ex.clientId}-{ex.orderId}"
+            prev = latest.get(key)
+            if prev is None or float(ex.cumQty) >= float(prev.execution.cumQty):
+                latest[key] = f
+        out = []
+        for key, f in latest.items():
+            ex = f.execution
+            out.append(
+                BrokerOrder(
+                    id=key,
+                    # Total order size isn't in an execution; the ledger sync
+                    # downgrades to partially_filled when qty is larger.
+                    status=OrderStatus.FILLED,
+                    filled_qty=int(float(ex.cumQty)),
+                    avg_fill_price=float(ex.avgPrice) or None,
+                    raw={
+                        "symbol": to_occ(f.contract),
+                        "ib_status": "Execution",
+                        "order_id": ex.orderId,
+                        "perm_id": ex.permId,
+                        "filled_at": ex.time.isoformat() if ex.time else None,
+                    },
+                )
+            )
+        return out
 
     # ── trading ───────────────────────────────────────────────────────────
 

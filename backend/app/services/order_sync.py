@@ -93,6 +93,12 @@ def _apply(row: OrderRow, order: BrokerOrder, now: datetime) -> bool:
     if not changed:
         return False
     row.status = order.status.value
+    if (
+        order.status == OrderStatus.FILLED
+        and row.qty
+        and 0 < order.filled_qty < row.qty
+    ):
+        row.status = OrderStatus.PARTIALLY_FILLED.value
     row.filled_qty = order.filled_qty
     row.avg_fill_price = order.avg_fill_price
     if order.status == OrderStatus.FILLED and row.filled_at is None:

@@ -3,6 +3,22 @@
 Versions follow [Semantic Versioning](https://semver.org/). Each release is
 tagged `vX.Y.Z` on GitHub.
 
+## [0.2.1] — 2026-12-22
+
+### Fixed
+- IBKR: every Gateway request now has a 15s deadline. A completed-orders
+  request that IB Gateway never answered froze the scan loop after startup.
+- IBKR: orders keep one id for their whole life (`oid-<client>-<order>`);
+  keying on permId, which arrives after submit, lost track of new orders.
+- IBKR: fills are also read from executions, so an order placed before a
+  restart is still marked filled when the Gateway won't list orders.
+- Order sync: a fill smaller than the order size is recorded as
+  `partially_filled`.
+
+### Changed
+- Docs: project lives in `~/tradebot`; the background service can't run from
+  `~/Desktop`, `~/Documents` or `~/Downloads`.
+
 ## [0.2.0] — 2026-12-21
 
 ### Added
