@@ -442,7 +442,9 @@ class LongDirectional(BaseStrategy):
             confidence, sd_adj = _apply_confluence(0.62, ctx, "bullish")
             daily_trend = await _daily_trend(market, underlying)
             confidence, trend_adj = _apply_trend(confidence, daily_trend, "bullish")
-            contract = await _select_option(market, underlying, OptionRight.CALL, 0.35, 0.60, min_dte=30, max_dte=45)
+            contract = await _select_affordable_long_option(
+                market, underlying, OptionRight.CALL, 0.35, 0.60, account, min_dte=30, max_dte=45
+            )
             return [_long_option_proposal(self.name, underlying, contract, "call_momentum", {
                 "rsi": last_rsi, "trend": "up", "close": float(close.iloc[-1]),
                 "sd_adjustment": sd_adj, "sd_location": ctx.get("location"),
@@ -453,7 +455,9 @@ class LongDirectional(BaseStrategy):
             confidence, sd_adj = _apply_confluence(0.62, ctx, "bearish")
             daily_trend = await _daily_trend(market, underlying)
             confidence, trend_adj = _apply_trend(confidence, daily_trend, "bearish")
-            contract = await _select_option(market, underlying, OptionRight.PUT, 0.35, 0.60, min_dte=30, max_dte=45)
+            contract = await _select_affordable_long_option(
+                market, underlying, OptionRight.PUT, 0.35, 0.60, account, min_dte=30, max_dte=45
+            )
             return [_long_option_proposal(self.name, underlying, contract, "put_momentum", {
                 "rsi": last_rsi, "trend": "down", "close": float(close.iloc[-1]),
                 "sd_adjustment": sd_adj, "sd_location": ctx.get("location"),
@@ -1477,7 +1481,12 @@ async def _select_option(
             continue
         if max_mid is not None and contract.mid > max_mid:
             continue
-        delta = abs(contract.delta or _delta_proxy(contract))
+        # No delta means the strike's moneyness is unknown: skip it. (A flat
+        # 0.45 placeholder used to let every strike through, and the spread
+        # sort then favored deep in-the-money contracts costing $1,000s.)
+        if contract.delta is None:
+            continue
+        delta = abs(contract.delta)
         if min_delta <= delta <= max_delta and contract.spread_pct <= _MAX_SPREAD_PCT:
             candidates.append(contract)
     if not candidates:
@@ -1490,7 +1499,7 @@ async def _select_option(
         key=lambda c: (
             c.spread_pct,
             -c.liquidity_score,
-            abs(abs(c.delta or _delta_proxy(c)) - target_delta),
+            abs(abs(c.delta) - target_delta),
             c.mid * 100,
         ),
     )[0]
@@ -1731,10 +1740,6 @@ def _held_shares(account, underlying: str) -> int:
 def _dte(contract: OptionContract, now: datetime | None = None) -> int:
     now = now or datetime.now(timezone.utc)
     return (contract.expiration - now).days
-
-
-def _delta_proxy(contract: OptionContract) -> float:
-    return 0.45
 
 
 # ── SEC Form 4 Insider Buy Signal ─────────────────────────────────────────────
