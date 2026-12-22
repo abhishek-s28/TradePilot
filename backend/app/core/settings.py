@@ -70,6 +70,9 @@ class Settings(BaseSettings):
     # Entry orders need a real two-sided option quote no wider than this share
     # of mid. Prices are never synthesized for orders.
     risk_max_option_spread_pct: float = 0.25
+    # One option position (or pending entry) per stock: stops the bot from
+    # stacking several contracts on the same name across scan cycles.
+    risk_allow_multiple_option_positions_per_underlying: bool = False
 
     # Autonomous trading cadence + session policy
     auto_trade_regular_hours: bool = True

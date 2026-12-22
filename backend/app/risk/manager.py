@@ -87,7 +87,7 @@ class RiskConfig:
     max_spread_pct_option: float = 0.15
     allow_extended_hours_stocks: bool = True
     allow_extended_hours_options: bool = False
-    allow_multiple_option_positions_per_underlying: bool = True
+    allow_multiple_option_positions_per_underlying: bool = False
     min_confidence_regular: float = 0.62
     min_confidence_extended: float = 0.75
     min_confidence_overnight: float = 0.88
