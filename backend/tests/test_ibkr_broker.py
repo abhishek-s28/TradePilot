@@ -78,6 +78,8 @@ class FakeIB:
         return list(contracts)
 
     def placeOrder(self, contract, order):
+        order.clientId = 1
+        order.orderId = 10 + len(self.placed)
         order.permId = 555000 + len(self.placed)
         trade = Trade(contract=contract, order=order, orderStatus=IBOrderStatus(status="Submitted"))
         self.placed.append(trade)
@@ -246,7 +248,7 @@ async def test_single_leg_option_limit_order():
     assert trade.order.action == "BUY" and trade.order.orderType == "LMT"
     assert float(trade.order.lmtPrice) == 0.42 and trade.order.account == "DU1234567"
     assert trade.order.tif == "DAY" and trade.order.outsideRth is False
-    assert result.id == "555000"
+    assert result.id == "oid-1-10"
     assert result.status == OrderStatus.SUBMITTED
 
 
@@ -270,7 +272,7 @@ async def test_orders_listed_and_cancelled_by_perm_id():
     placed = await broker.place_order(_proposal())
     done = Trade(
         contract=Option("XLE", "20270122", 60.5, "P"),
-        order=Order(permId=777, orderId=3),
+        order=Order(permId=777),  # placed outside the bot: no API orderId
         orderStatus=IBOrderStatus(status="Filled", filled=1, avgFillPrice=1.41),
     )
     fake.completed = [done]
@@ -278,6 +280,7 @@ async def test_orders_listed_and_cancelled_by_perm_id():
     assert orders["777"].status == OrderStatus.FILLED
     assert orders["777"].avg_fill_price == 1.41
     assert orders["777"].raw["symbol"] == "XLE270122P00060500"
+    assert placed.id == "oid-1-10"
     assert await broker.cancel_order(placed.id)
     assert fake.canceled == [555000]
 
@@ -294,3 +297,41 @@ async def test_rejected_order_raises():
     fake.placeOrder = reject
     with pytest.raises(RuntimeError, match="rejected"):
         await broker.place_order(_proposal())
+
+
+async def test_unanswered_completed_orders_request_does_not_hang(monkeypatch):
+    import asyncio
+
+    import app.brokers.ibkr_broker as mod
+
+    monkeypatch.setattr(mod, "_REQUEST_TIMEOUT_SECONDS", 0.05)
+    broker, fake = await _connected()
+    await broker.place_order(_proposal())
+
+    async def never():
+        await asyncio.Event().wait()
+
+    fake.reqCompletedOrdersAsync = lambda apiOnly: never()
+    orders = await asyncio.wait_for(broker.get_orders(), 2)
+    assert [o.id for o in orders] == ["oid-1-10"]
+    # second call skips the unanswered request instead of waiting again
+    calls = []
+    fake.reqCompletedOrdersAsync = lambda apiOnly: calls.append(1) or never()
+    await asyncio.wait_for(broker.get_orders(), 2)
+    assert calls == []
+
+
+async def test_unanswered_account_request_raises_timeout(monkeypatch):
+    import asyncio
+
+    import app.brokers.ibkr_broker as mod
+
+    monkeypatch.setattr(mod, "_REQUEST_TIMEOUT_SECONDS", 0.05)
+    broker, fake = await _connected()
+
+    async def never(account):
+        await asyncio.Event().wait()
+
+    fake.accountSummaryAsync = never
+    with pytest.raises(TimeoutError, match="account summary"):
+        await broker.get_account()
