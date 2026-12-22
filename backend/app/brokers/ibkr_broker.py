@@ -399,6 +399,17 @@ class IBKRBroker(BrokerAdapter):
 
                 qty = abs(float(item.position))
                 action = "SELL" if item.position > 0 else "BUY"
+                # The exit loop asks again every few seconds until the position
+                # is gone. A second order while the first is still working
+                # could fill too and flip the account short.
+                working = next(
+                    (t for t in ib.openTrades()
+                     if t.order.action == action and to_occ(t.contract) == symbol),
+                    None,
+                )
+                if working is not None:
+                    log.info("ibkr_position.close_already_working", symbol=symbol, order_id=_order_key(working))
+                    return None
                 contract = item.contract
                 if not contract.exchange:
                     contract.exchange = "SMART"

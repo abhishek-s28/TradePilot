@@ -362,3 +362,18 @@ async def test_fill_learned_from_executions_when_order_requests_are_unanswered()
     assert o.filled_qty == 1 and o.avg_fill_price == 3.7
     assert o.raw["symbol"] == "TSLA270108C00420000"
     assert o.raw["filled_at"].startswith("2026-12-22T15:44:59")
+
+
+async def test_close_position_does_not_stack_sell_orders():
+    # The exit loop re-asks every few seconds. During a stuck Gateway session
+    # it sent 13 sells for one contract; had they filled, 12 would be short.
+    broker, fake = await _connected()
+    fake.items = [SimpleNamespace(
+        contract=Option("TLT", "20270108", 81.0, "C", "SMART", "100", "USD"),
+        position=1.0, marketPrice=0.45, averageCost=41.0, unrealizedPNL=4.0, realizedPNL=0.0,
+    )]
+    assert await broker.close_position("TLT270108C00081000") is not None
+    assert await broker.close_position("TLT270108C00081000") is None
+    assert len(fake.placed) == 1
+    fake.placed[0].orderStatus.status = "Cancelled"      # not working any more: may retry
+    assert await broker.close_position("TLT270108C00081000") is not None
