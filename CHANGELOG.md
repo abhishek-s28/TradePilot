@@ -3,6 +3,25 @@
 Versions follow [Semantic Versioning](https://semver.org/). Each release is
 tagged `vX.Y.Z` on GitHub.
 
+## [0.3.0] — 2026-12-22
+
+A one-year replay of the 20-symbol watchlist found no strategy that earns more
+than its trading costs. These changes cut the costs; they do not prove an edge.
+
+### Changed
+- Option entries need a spread of 3% or less (was 25%) and a price of at least
+  $1.00 (`RISK_MAX_OPTION_SPREAD_PCT`, `RISK_MIN_OPTION_PRICE`).
+- `supply_demand_reversal` no longer opens trades
+  (`AUTO_TRADE_DISABLED_STRATEGIES`).
+- Flat and slightly losing options are no longer sold on a timer
+  (`OPTION_TIME_EXITS_ENABLED`). Stops, targets, trailing and the end-of-day
+  exit are unchanged.
+- The backtest behind the live-trading gate now replays the real strategy and
+  exit code. The old one never ran a strategy.
+
+### Fixed
+- IBKR: a closing order is not sent again while one is already working.
+
 ## [0.2.1] — 2026-12-22
 
 ### Fixed

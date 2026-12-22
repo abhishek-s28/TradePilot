@@ -351,10 +351,14 @@ class AutoTradeLoop:
             positions=positions,
         )
 
+        disabled = {
+            n.strip() for n in self.settings.auto_trade_disabled_strategies.split(",") if n.strip()
+        }
         regime_ok = [
             (name, strat)
             for name, strat in STRATEGY_REGISTRY.items()
             if name in _ENTRY_STRATEGY_ALLOWLIST
+            and name not in disabled
             and _strategy_allowed_for_regime(name, regime)
         ]
         eligible = [
@@ -435,7 +439,10 @@ class AutoTradeLoop:
                 continue
 
             quote = await check_option_quotes(
-                proposal, provider, self.settings.risk_max_option_spread_pct
+                proposal,
+                provider,
+                self.settings.risk_max_option_spread_pct,
+                self.settings.risk_min_option_price,
             )
             if not quote.ok:
                 log.info(
@@ -554,6 +561,7 @@ class AutoTradeLoop:
                         position,
                         opened_at=opened_at,
                         previous_peak_pnl_pct=_order_peak_pnl_pct(order_row),
+                        time_exits=self.settings.option_time_exits_enabled,
                     )
                     await self._store_option_exit_state(order_row, decision)
                     should_exit = should_exit or decision.should_exit

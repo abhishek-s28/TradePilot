@@ -72,8 +72,18 @@ class Settings(BaseSettings):
     risk_max_trade_pct_equity: float = 0.15
     risk_max_total_exposure_pct_equity: float = 0.50
     # Entry orders need a real two-sided option quote no wider than this share
-    # of mid. Prices are never synthesized for orders.
-    risk_max_option_spread_pct: float = 0.25
+    # of mid. Prices are never synthesized for orders. In a one-year replay of
+    # the watchlist no strategy earned enough to pay for wider spreads.
+    risk_max_option_spread_pct: float = 0.03
+    # Round-trip commission is about $1.75 a contract, so cheaper options lose
+    # more than 1.75% of their price to it.
+    risk_min_option_price: float = 1.00
+    # Strategies that may not open trades (comma separated).
+    auto_trade_disabled_strategies: str = "supply_demand_reversal"
+    # Exit timers sell trades that are flat after 45 minutes or slightly down
+    # after 30-120 minutes, which mostly pays the spread for nothing. Stops,
+    # targets, trailing and the end-of-day exit always apply.
+    option_time_exits_enabled: bool = False
     # One option position (or pending entry) per stock: stops the bot from
     # stacking several contracts on the same name across scan cycles.
     risk_allow_multiple_option_positions_per_underlying: bool = False

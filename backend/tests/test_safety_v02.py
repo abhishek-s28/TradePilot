@@ -66,6 +66,13 @@ async def test_rejects_wide_spread():
     assert check.reason.startswith("spread_too_wide")
 
 
+async def test_rejects_options_too_cheap_to_cover_commission():
+    quotes = _Quotes({"TLT270108C00081000": (0.42, 0.43)})
+    check = await check_option_quotes(_option(), quotes, max_spread_pct=0.03, min_price=1.0)
+    assert not check.ok
+    assert check.reason.startswith("option_too_cheap")
+
+
 async def test_reprices_single_leg_buy_from_live_quote():
     quotes = _Quotes({"TLT270108C00081000": (0.40, 0.44)})
     check = await check_option_quotes(_option(limit_price=1.50), quotes, max_spread_pct=0.25)
