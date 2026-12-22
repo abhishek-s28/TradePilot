@@ -156,6 +156,13 @@ def regular_close_time(d: date) -> time:
     return time(13, 0) if _is_early_close(d) else time(16, 0)
 
 
+def minutes_to_close(now: datetime) -> float:
+    """Minutes until today's regular close (1pm on half days); negative after it."""
+    local = now.astimezone(_ET)
+    close = datetime.combine(local.date(), regular_close_time(local.date()), tzinfo=_ET)
+    return (close - local).total_seconds() / 60
+
+
 def _is_overnight_equity_session(now_et: datetime) -> bool:
     d = now_et.date()
     t = now_et.time()

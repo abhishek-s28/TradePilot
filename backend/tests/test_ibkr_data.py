@@ -84,6 +84,7 @@ class FakeIB:
 
     async def reqHistoricalDataAsync(self, contract, end, duration, bar_size, what, rth, fmt=1):
         self.history_calls.append((contract.symbol, end, duration, bar_size))
+        assert rth == (bar_size == "1 day")                       # only daily bars skip extended hours
         now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
         if bar_size == "1 day":
             return [SimpleNamespace(date=(now - timedelta(days=i)).date(), open=1, high=2, low=0.5,

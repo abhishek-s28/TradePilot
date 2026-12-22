@@ -28,7 +28,7 @@ from app.core.settings import TradingMode, get_settings
 from app.data.factory import get_provider
 from app.database.models import OrderRow, RiskSettings, SystemEvent
 from app.database.session import session_factory
-from app.market.session import MarketSession, classify_us_equity_session
+from app.market.session import MarketSession, classify_us_equity_session, minutes_to_close
 from app.models.domain import (
     AssetClass,
     OrderProposal as DomainOrderProposal,
@@ -49,8 +49,9 @@ from app.utils.indicators import atr, ema
 # strategy in OrderRow (e.g. pre-existing/manually-opened positions).
 _DEFAULT_EXIT_STRATEGY = BaseStrategy("default_exit")
 _NY = ZoneInfo("America/New_York")
-_EOD_FLATTEN_TIME = time(15, 50)
-_EOD_NO_NEW_ENTRIES_TIME = time(15, 45)
+_EOD_FLATTEN_MINUTES = 10             # before the close, which is 1pm on half days
+_EOD_NO_NEW_ENTRIES_MINUTES = 15
+_SWING_ORDER_RESERVE = 8              # daily orders kept back for the ETF trades near the close
 
 _ENTRY_STRATEGY_ALLOWLIST = frozenset({
     # Directional premium-buying strategies
@@ -266,7 +267,9 @@ class AutoTradeLoop:
             return {"skipped": True, "reason": "overnight_inert"}
 
         now_ny = datetime.now(timezone.utc).astimezone(_NY)
-        if now_ny.time() >= _EOD_NO_NEW_ENTRIES_TIME:
+        swing_time = self.settings.swing_strategies_enabled and in_entry_window(now_ny)
+        options_closed = minutes_to_close(now_ny) <= _EOD_NO_NEW_ENTRIES_MINUTES
+        if options_closed and not swing_time:
             log.info("auto_trade_loop.eod_no_new_entries")
             return {"skipped": True, "reason": "eod_no_new_entries"}
 
@@ -309,18 +312,21 @@ class AutoTradeLoop:
         disabled = {
             n.strip() for n in self.settings.auto_trade_disabled_strategies.split(",") if n.strip()
         }
-        if self.settings.swing_strategies_enabled and in_entry_window(now_ny):
+        if swing_time:
             try:
                 broker = await self._swing_entries(
                     broker, provider, risk_account, positions, state, config, disabled
                 )
             except Exception as exc:  # noqa: BLE001 - option scans still run
                 log.error("auto_trade_loop.swing_failed", error=str(exc))
+        if options_closed:
+            return {"skipped": True, "reason": "eod_no_new_entries"}
 
         # ── Regime detection — scale caps dynamically ─────────────────────────
         regime = await _detect_market_regime(provider)
         regime_mults = _regime_risk_multipliers(regime)
-        remaining_trades = max(0, config.max_trades_per_day - state.trades_today)
+        reserve = _SWING_ORDER_RESERVE if self.settings.swing_strategies_enabled else 0
+        remaining_trades = max(0, config.max_trades_per_day - reserve - state.trades_today)
         remaining_open = max(0, config.max_open_positions - len(positions))
         effective_max_entries = min(
             self.settings.auto_trade_max_entries_per_cycle,
@@ -356,7 +362,10 @@ class AutoTradeLoop:
                 "regime": regime,
             }
 
-        symbols = await derived_watchlist()
+        allowed = {
+            s.strip().upper() for s in self.settings.auto_trade_option_symbols.split(",") if s.strip()
+        }
+        symbols = [s for s in await derived_watchlist() if not allowed or s in allowed]
         proposals: list[OrderProposal] = []
         account_ctx = SimpleNamespace(
             **risk_account.__dict__,
@@ -549,17 +558,23 @@ class AutoTradeLoop:
         return broker
 
     async def _swing_entries(self, broker, provider, account, positions, state, config, disabled):
-        """Morning share orders. A symbol sold or ordered earlier today is left alone."""
+        """Share orders near the close. A symbol sold or ordered earlier today is left alone."""
         blocked = state.pending_symbols | await self._symbols_traded_today()
+        room = config.max_open_positions - len(positions)
         for proposal in await swing_proposals(
             provider, account, positions, config, disabled=disabled, blocked=blocked
         ):
+            if room <= 0:
+                log.info("auto_trade_loop.rejected", strategy=proposal.strategy_name,
+                         symbol=proposal.symbol, reason="open_position_cap")
+                continue
             decision = RiskManager().evaluate_order(proposal, account, positions, state, config)
             if not decision.approved:
                 log.info("auto_trade_loop.rejected", strategy=proposal.strategy_name,
                          symbol=proposal.symbol, reasons=decision.reasons)
                 continue
             broker = await self._submit(broker, proposal, decision.risk_score, state)
+            room -= 1
         return broker
 
     async def _symbols_traded_today(self) -> set[str]:
@@ -590,7 +605,7 @@ class AutoTradeLoop:
         account_ctx = SimpleNamespace(**account.model_dump(), positions=positions)
         closed = 0
         now_ny = datetime.now(timezone.utc).astimezone(_NY)
-        eod_flatten = now_ny.time() >= _EOD_FLATTEN_TIME
+        eod_flatten = minutes_to_close(now_ny) <= _EOD_FLATTEN_MINUTES
         for position in positions:
             strategy, opened_at, order_row = await self._entry_context(position.symbol)
             if opened_at is not None:

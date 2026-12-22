@@ -239,7 +239,9 @@ class IBKRMarketDataProvider(MarketDataProvider):
             raw = await _timed(
                 ib.reqHistoricalDataAsync(
                     await self._stock(symbol), end_dt, duration, bar_size, "TRADES",
-                    False,   # extended hours too, like the Alpaca feed it replaces
+                    # Like the Alpaca feed: daily bars cover 9:30-4 only (the dip
+                    # signals need that high and low), shorter bars all hours.
+                    bar_size in ("1 day", "1 week"),
                     2,       # UTC timestamps
                 ),
                 f"{symbol} {bar_size} bars",
