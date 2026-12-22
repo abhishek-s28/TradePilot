@@ -14,6 +14,11 @@ export function formatUSD(n: number, fractionDigits = 2): string {
   });
 }
 
+/** "+$34.26" or "-$19.43" */
+export function formatPnl(n: number): string {
+  return `${n >= 0 ? "+" : ""}${formatUSD(n)}`;
+}
+
 export function formatPct(n: number, digits = 1): string {
   return `${(n * 100).toFixed(digits)}%`;
 }

@@ -29,6 +29,7 @@ from app.strategies import (  # noqa: F401
     vwap_deviation,
 )
 from app.strategies.stat_arb import PAIRS, StatisticalArbitrageStrategy
+from app.utils.time import utc_iso
 
 log = get_logger(__name__)
 
@@ -226,7 +227,7 @@ class SignalService:
                 "entry": r.entry, "stop_loss": r.stop_loss, "take_profit": r.take_profit,
                 "confidence": r.confidence, "reason": r.reason,
                 "risk_reward": r.risk_reward, "status": r.status,
-                "generated_at": r.generated_at.isoformat(), "metadata": r.payload,
+                "generated_at": utc_iso(r.generated_at), "metadata": r.payload,
             }
             for r in rows
         ]

@@ -17,7 +17,9 @@ from app.core.logging import get_logger
 from app.database.models import AuditLog, RiskSettings, SystemEvent
 from app.database.session import session_factory
 from app.market.session import classify_us_equity_session
+from app.risk.runtime import count_trades_today
 from app.services.auto_trader import is_auto_trading_enabled, loss_halted_account
+from app.utils.time import utc_iso
 
 log = get_logger(__name__)
 router = APIRouter(prefix="/auto-trading", tags=["auto-trading"])
@@ -60,6 +62,7 @@ async def status() -> dict:
         "effectively_active": active,
         # True after a daily loss halt too: no new trades, but stops still work.
         "exits_active": active or await loss_halted_account() is not None,
+        "trades_today": await _trades_today(),
         "market_session": session_info.session.value,
         "trading_phase": session_info.phase.value,
         "recent_trades": [_event_payload(e, orders_by_id) for e in events],
@@ -150,6 +153,14 @@ async def activity(limit: int = 50) -> list[dict]:
     return [_event_payload(e, orders_by_id, include_id=True) for e in events]
 
 
+async def _trades_today() -> int | None:
+    try:
+        return await count_trades_today(await get_broker())
+    except Exception as exc:  # noqa: BLE001
+        log.warning("auto_trading.trade_count_failed", error=str(exc))
+        return None
+
+
 async def _current_orders_by_id(events: list[SystemEvent]) -> dict[str, BrokerOrder]:
     order_ids = {
         order_id
@@ -178,7 +189,7 @@ def _event_payload(
     out = {
         "message": event.message,
         "payload": payload,
-        "time": event.created_at.isoformat() if event.created_at else None,
+        "time": utc_iso(event.created_at),
     }
     if include_id:
         out.update({"id": event.id, "kind": event.kind, "severity": event.severity})

@@ -18,6 +18,7 @@ from app.risk.manager import OrderProposal as RiskOrderProposal
 from app.risk.manager import RiskManager
 from app.risk.runtime import load_runtime_risk_context
 from app.services.order_journal import record_broker_order
+from app.utils.time import as_utc, utc_iso
 
 router = APIRouter(prefix="/orders", tags=["trading"])
 
@@ -38,7 +39,16 @@ class PlaceOrderRequest(BaseModel):
 async def list_orders() -> list[dict]:
     broker = await get_broker()
     orders = await broker.get_orders()
-    return [_order_dict(o, broker.name) for o in orders]
+    async with session_factory()() as session:
+        res = await session.execute(
+            select(OrderRow).where(
+                OrderRow.account == broker.name,
+                OrderRow.broker_order_id.in_([o.id for o in orders]),
+            )
+        )
+        ledger = {row.broker_order_id: row for row in res.scalars()}
+    rows = [_order_dict(o, broker.name, ledger.get(o.id)) for o in orders]
+    return sorted(rows, key=_recency, reverse=True)
 
 
 @router.post("")
@@ -181,8 +191,35 @@ async def cancel_order(order_id: str) -> dict:
     return {"status": "canceled", "order_id": order_id}
 
 
-def _order_dict(o, broker_name: str | None = None) -> dict:
+def _recency(row: dict) -> datetime:
+    """Newest first; open orders with no known time go on top."""
+    when = row["submitted_at"] or row["filled_at"]
+    if when:
+        return as_utc(datetime.fromisoformat(str(when)))
+    done = row["status"] in {"filled", "canceled", "rejected", "expired"}
+    return (datetime.min if done else datetime.max).replace(tzinfo=timezone.utc)
+
+
+def _order_dict(o, broker_name: str | None = None, row: OrderRow | None = None) -> dict:
+    """The broker's view of an order, with gaps filled from our own record.
+
+    After a restart IBKR lists finished orders without their fill price.
+    """
     raw = o.raw or {}
+    out = _broker_order_dict(o, raw, broker_name)
+    if row is not None:
+        for key in ("side", "qty", "order_type", "limit_price", "stop_price", "avg_fill_price"):
+            out[key] = out[key] or getattr(row, key)
+        for key in ("submitted_at", "filled_at"):
+            out[key] = out[key] or utc_iso(getattr(row, key))
+        if out["status"] == OrderStatus.FILLED.value:
+            out["filled_qty"] = out["filled_qty"] or row.filled_qty
+    if out["status"] == OrderStatus.FILLED.value:
+        out["qty"] = out["qty"] or out["filled_qty"] or ""
+    return out
+
+
+def _broker_order_dict(o, raw: dict, broker_name: str | None) -> dict:
     return {
         "id":              o.id,
         "broker":          broker_name,

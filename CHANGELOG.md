@@ -3,6 +3,38 @@
 Versions follow [Semantic Versioning](https://semver.org/). Each release is
 tagged `vX.Y.Z` on GitHub.
 
+## [0.4.2] — 2026-12-22
+
+### Security
+- The dashboard only accepts connections from this machine (`127.0.0.1`).
+  `npm run dev` used to accept them from the whole network, with no login.
+  `npm run start` still does, because Docker needs it.
+
+### Added
+- `make dashboard-install` builds the dashboard and starts it at every login.
+- `/auto-trading/status` reports `trades_today`; positions include
+  `market_value`.
+
+### Fixed
+- Dashboard: the home page showed "AutoBot off" while the bot was on. It also
+  shows when new trades are paused but exits are running.
+- Dashboard: option values and home page profit/loss left out the 100 shares
+  behind each contract.
+- Dashboard: broker and price source labels follow the real account instead of
+  always saying Alpaca, and real-money accounts are marked in red.
+- Dashboard: pages other than the home page always said "Offline".
+- IBKR orders show side, quantity, type and limit price, which were blank, and
+  are listed newest first. Fill details IBKR leaves out after a restart come
+  from its executions or the bot's own records, and orders from before a
+  restart are no longer listed twice.
+- Dashboard: activity, signal and trade times were shown in UTC as if they
+  were local time.
+
+### Changed
+- The dashboard's live feed no longer requests stock quotes (about 60 requests
+  a minute), and the research brief is rebuilt at most every 5 minutes, so an
+  open page leaves the market data limit to the bot.
+
 ## [0.4.1] — 2026-12-22
 
 ### Fixed

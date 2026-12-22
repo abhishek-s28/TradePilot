@@ -12,7 +12,7 @@ _svc = ResearchService()
 @router.get("/brief")
 async def get_brief():
     """Full market research brief from all 10 analyst perspectives."""
-    return await _svc.generate_brief()
+    return await _svc.get_brief()
 
 
 @router.get("/analysts")

@@ -22,6 +22,7 @@ from app.models.domain import (
 from app.risk.loader import load_risk_config
 from app.risk.manager import RiskManager, RiskState
 from app.services.signal_service import SignalService
+from app.utils.time import utc_iso
 
 log = get_logger(__name__)
 router = APIRouter(prefix="/signals", tags=["signals"])
@@ -157,6 +158,6 @@ def _row_to_dict(r: SignalRow) -> dict:
         "confidence": r.confidence, "reason": r.reason, "invalidation": r.invalidation,
         "risk_reward": r.risk_reward, "suggested_qty": r.suggested_qty,
         "suitable_for_options": r.suitable_for_options,
-        "status": r.status, "generated_at": r.generated_at.isoformat(),
+        "status": r.status, "generated_at": utc_iso(r.generated_at),
         "metadata": r.payload,
     }

@@ -5,8 +5,8 @@ import { Card, Pill } from "@/components/primitives";
 import { CandlestickChart } from "@/components/CandlestickChart";
 import { OrderPanel } from "@/components/OrderPanel";
 import { useMarketStore } from "@/lib/marketStore";
-import { useMarketWS } from "@/hooks/useMarketWS";
-import { cn } from "@/lib/utils";
+import { brokerLabel, dataLabel } from "@/lib/labels";
+import { cn, formatPnl } from "@/lib/utils";
 import {
   Activity, TrendingUp, TrendingDown, Zap, RefreshCw,
   ShieldAlert, Users, BarChart3, Bot, Wifi, WifiOff,
@@ -54,10 +54,9 @@ interface Order {
 }
 
 interface AutoStatus {
-  enabled: boolean;
-  kill_switch: boolean;
-  trades_today: number;
-  daily_pnl?: number;
+  effectively_active: boolean;
+  exits_active: boolean;
+  trades_today: number | null;
 }
 
 interface ResearchTop {
@@ -182,9 +181,8 @@ function SignalRow({ s }: { s: Signal }) {
 // ─── Main dashboard ───────────────────────────────────────────────────────────
 
 export default function DashboardPage() {
-  useMarketWS();
   const qc = useQueryClient();
-  const { account: wsAccount, quotes, connected } = useMarketStore();
+  const { account: wsAccount, connected } = useMarketStore();
 
   const portfolio = useQuery({
     queryKey: ["portfolio"],
@@ -290,7 +288,7 @@ export default function DashboardPage() {
             </span>
           )}
           {ms && (
-            <Pill>{ms.data_provider} · {ms.broker}</Pill>
+            <Pill>{brokerLabel(ms.broker)} · {dataLabel(ms.data_provider)}</Pill>
           )}
         </div>
 
@@ -298,12 +296,14 @@ export default function DashboardPage() {
           {as_ && (
             <span className={cn(
               "flex items-center gap-1 px-2 py-1 rounded border text-[10px]",
-              as_.enabled && !as_.kill_switch
+              as_.effectively_active
                 ? "bg-bull/10 border-bull/30 text-bull"
                 : "bg-panel2 border-border text-muted",
             )}>
               <Bot size={10} />
-              {as_.enabled && !as_.kill_switch ? `AutoBot • ${as_.trades_today} trades` : "AutoBot off"}
+              {as_.effectively_active
+                ? `AutoBot on${as_.trades_today == null ? "" : ` • ${as_.trades_today} order${as_.trades_today === 1 ? "" : "s"} today`}`
+                : as_.exits_active ? "New trades paused • exits running" : "AutoBot off"}
             </span>
           )}
           <button
@@ -328,7 +328,7 @@ export default function DashboardPage() {
           label="Day P&L"
           value={
             <span className={dailyPnl >= 0 ? "text-bull" : "text-bear"}>
-              {equity ? `${dailyPnl >= 0 ? "+" : ""}$${fmt(dailyPnl)}` : "—"}
+              {equity ? formatPnl(dailyPnl) : "—"}
             </span>
           }
           trend={dailyPnl > 0 ? "up" : dailyPnl < 0 ? "down" : "flat"}
@@ -473,7 +473,7 @@ export default function DashboardPage() {
           <div className="px-4 py-3 border-b border-border flex items-center gap-2">
             <Activity size={13} className="text-accent" />
             <span className="text-sm font-semibold">Open Positions</span>
-            <span className="text-[10px] text-muted ml-auto">live via WS</span>
+            <span className="text-[10px] text-muted ml-auto">refresh 8s</span>
           </div>
           <div className="p-0">
             {positions.length === 0 ? (
@@ -491,9 +491,7 @@ export default function DashboardPage() {
                 </thead>
                 <tbody className="divide-y divide-border">
                   {positions.map((p) => {
-                    const live = quotes[p.symbol]?.last ?? p.current_price;
-                    const liveP = (live - p.avg_price) * p.qty;
-                    const pos = liveP >= 0;
+                    const pos = p.unrealized_pnl >= 0;
                     return (
                       <tr key={p.symbol} className="hover:bg-panel2 transition-colors">
                         <td className="px-4 py-2.5 font-mono font-bold">
@@ -504,9 +502,9 @@ export default function DashboardPage() {
                         </td>
                         <td className="px-4 py-2.5 text-right font-mono">{p.qty}</td>
                         <td className="px-4 py-2.5 text-right font-mono text-muted">${fmt(p.avg_price)}</td>
-                        <td className="px-4 py-2.5 text-right font-mono">${fmt(live)}</td>
+                        <td className="px-4 py-2.5 text-right font-mono">${fmt(p.current_price)}</td>
                         <td className={cn("px-4 py-2.5 text-right font-mono font-semibold", pos ? "text-bull" : "text-bear")}>
-                          {pos ? "+" : ""}${fmt(liveP)}
+                          {formatPnl(p.unrealized_pnl)}
                         </td>
                         <td className="px-4 py-2.5 text-right font-mono text-muted">${fmt(p.market_value)}</td>
                       </tr>
@@ -544,9 +542,9 @@ export default function DashboardPage() {
                     <tr key={o.id} className="hover:bg-panel2 transition-colors">
                       <td className="px-4 py-2.5 font-mono font-bold">{o.symbol}</td>
                       <td className="px-4 py-2.5">
-                        <Pill tone={o.side === "buy" ? "bull" : "bear"}>{o.side}</Pill>
+                        {o.side ? <Pill tone={o.side === "buy" ? "bull" : "bear"}>{o.side}</Pill> : "—"}
                       </td>
-                      <td className="px-4 py-2.5 text-right font-mono">{o.qty}</td>
+                      <td className="px-4 py-2.5 text-right font-mono">{o.qty || "—"}</td>
                       <td className="px-4 py-2.5 text-right font-mono text-muted">
                         {o.avg_fill_price ? `$${fmt(o.avg_fill_price)}` : "—"}
                       </td>

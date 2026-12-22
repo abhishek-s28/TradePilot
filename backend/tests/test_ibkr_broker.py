@@ -377,3 +377,27 @@ async def test_close_position_does_not_stack_sell_orders():
     assert len(fake.placed) == 1
     fake.placed[0].orderStatus.status = "Cancelled"      # not working any more: may retry
     assert await broker.close_position("TLT270108C00081000") is not None
+
+
+async def test_orders_from_before_a_restart_are_listed_once_with_their_fill():
+    from datetime import datetime, timezone
+
+    broker, fake = await _connected()
+    contract = Option("TSLA", "20270108", 420.0, "C")
+
+    def completed(**ids):
+        return Trade(contract=contract, order=Order(action="BUY", orderType="LMT", lmtPrice=3.8, **ids),
+                     orderStatus=IBOrderStatus(status="Filled"))  # IBKR gives no fill size or price here
+
+    fake.completed = [completed(permId=99), completed(permId=100, orderId=16, clientId=1)]
+    fake.executions = [
+        SimpleNamespace(contract=contract, execution=SimpleNamespace(
+            orderId=oid, clientId=1, permId=perm, cumQty=1, avgPrice=price, side="BOT",
+            time=datetime(2026, 12, 22, 15, 44, tzinfo=timezone.utc)))
+        for oid, perm, price in ((15, 99, 3.7), (16, 100, 3.6))
+    ]
+    orders = {o.id: o for o in await broker.get_orders()}
+    assert set(orders) == {"oid-1-15", "oid-1-16"}
+    assert {i: (o.status, o.filled_qty, o.avg_fill_price) for i, o in orders.items()} == {
+        "oid-1-15": (OrderStatus.FILLED, 1, 3.7), "oid-1-16": (OrderStatus.FILLED, 1, 3.6)}
+    assert all(o.raw["side"] == "buy" and o.raw["limit_price"] == 3.8 for o in orders.values())
