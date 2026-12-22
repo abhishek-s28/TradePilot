@@ -41,6 +41,7 @@ from app.risk.runtime import load_runtime_risk_context
 from app.services.auto_trader import is_auto_trading_enabled
 from app.services.order_journal import record_broker_order
 from app.strategies import STRATEGY_REGISTRY
+from app.strategies.swing_dip import SWING_REGISTRY, SwingDip, in_entry_window, swing_proposals
 from app.strategies.alpaca_auto import BaseStrategy
 from app.utils.indicators import atr, ema
 
@@ -305,6 +306,17 @@ class AutoTradeLoop:
             )
             return {"skipped": True, "reason": "daily_loss_limit_hit"}
 
+        disabled = {
+            n.strip() for n in self.settings.auto_trade_disabled_strategies.split(",") if n.strip()
+        }
+        if self.settings.swing_strategies_enabled and in_entry_window(now_ny):
+            try:
+                broker = await self._swing_entries(
+                    broker, provider, risk_account, positions, state, config, disabled
+                )
+            except Exception as exc:  # noqa: BLE001 - option scans still run
+                log.error("auto_trade_loop.swing_failed", error=str(exc))
+
         # ── Regime detection — scale caps dynamically ─────────────────────────
         regime = await _detect_market_regime(provider)
         regime_mults = _regime_risk_multipliers(regime)
@@ -351,9 +363,6 @@ class AutoTradeLoop:
             positions=positions,
         )
 
-        disabled = {
-            n.strip() for n in self.settings.auto_trade_disabled_strategies.split(",") if n.strip()
-        }
         regime_ok = [
             (name, strat)
             for name, strat in STRATEGY_REGISTRY.items()
@@ -479,37 +488,9 @@ class AutoTradeLoop:
                 continue
 
             try:
-                domain_proposal = _to_domain_order(proposal, decision.risk_score)
-                broker, order = await self._place_order_with_reconnect(broker, domain_proposal)
-                await record_broker_order(account=broker.name, proposal=domain_proposal, order=order)
-                await self._event(
-                    "auto_trade",
-                    f"{proposal.strategy_name} submitted {proposal.legs}",
-                    {
-                        "strategy": proposal.strategy_name,
-                        "legs": proposal.legs,
-                        "signal_values": proposal.signal_values,
-                        "computed_risk": {
-                            "max_risk_usd": proposal.max_risk_usd,
-                            "est_cost_usd": proposal.est_cost_usd,
-                            "risk_score": decision.risk_score,
-                        },
-                        "fill": {
-                            "order_id": order.id,
-                            "status": order.status.value,
-                            "filled_qty": order.filled_qty,
-                            "avg_fill_price": order.avg_fill_price,
-                        },
-                    },
-                )
+                broker = await self._submit(broker, proposal, decision.risk_score, state)
                 submitted += 1
                 remaining_buying_power -= cost
-                state.committed_cost_usd += cost
-                state.trades_today += 1
-                if proposal.symbol:
-                    state.pending_symbols.add(proposal.symbol)
-                if proposal.underlying:
-                    state.pending_symbols.add(proposal.underlying)
             except Exception as exc:  # noqa: BLE001
                 log.error(
                     "auto_trade_loop.submit_failed",
@@ -534,6 +515,63 @@ class AutoTradeLoop:
             "effective_max_entries": effective_max_entries,
         }
 
+    async def _submit(self, broker, proposal: OrderProposal, risk_score: float, state):
+        """Place an approved entry, journal it, and count it against this cycle's limits."""
+        domain_proposal = _to_domain_order(proposal, risk_score)
+        broker, order = await self._place_order_with_reconnect(broker, domain_proposal)
+        await record_broker_order(account=broker.name, proposal=domain_proposal, order=order)
+        await self._event(
+            "auto_trade",
+            f"{proposal.strategy_name} submitted {proposal.legs or proposal.symbol}",
+            {
+                "strategy": proposal.strategy_name,
+                "legs": proposal.legs,
+                "signal_values": proposal.signal_values,
+                "computed_risk": {
+                    "max_risk_usd": proposal.max_risk_usd,
+                    "est_cost_usd": proposal.est_cost_usd,
+                    "risk_score": risk_score,
+                },
+                "fill": {
+                    "order_id": order.id,
+                    "status": order.status.value,
+                    "filled_qty": order.filled_qty,
+                    "avg_fill_price": order.avg_fill_price,
+                },
+            },
+        )
+        state.committed_cost_usd += max(0.0, float(proposal.est_cost_usd or 0.0))
+        state.trades_today += 1
+        if proposal.symbol:
+            state.pending_symbols.add(proposal.symbol)
+        if proposal.underlying:
+            state.pending_symbols.add(proposal.underlying)
+        return broker
+
+    async def _swing_entries(self, broker, provider, account, positions, state, config, disabled):
+        """Morning share orders. A symbol sold or ordered earlier today is left alone."""
+        blocked = state.pending_symbols | await self._symbols_traded_today()
+        for proposal in await swing_proposals(
+            provider, account, positions, config, disabled=disabled, blocked=blocked
+        ):
+            decision = RiskManager().evaluate_order(proposal, account, positions, state, config)
+            if not decision.approved:
+                log.info("auto_trade_loop.rejected", strategy=proposal.strategy_name,
+                         symbol=proposal.symbol, reasons=decision.reasons)
+                continue
+            broker = await self._submit(broker, proposal, decision.risk_score, state)
+        return broker
+
+    async def _symbols_traded_today(self) -> set[str]:
+        midnight = datetime.now(_NY).replace(hour=0, minute=0, second=0, microsecond=0)
+        since = midnight.astimezone(timezone.utc)
+        async with session_factory()() as s:
+            orders = await s.execute(select(OrderRow.symbol).where(OrderRow.created_at >= since))
+            exits = await s.execute(select(SystemEvent.payload).where(
+                SystemEvent.kind == "auto_exit", SystemEvent.created_at >= since
+            ))
+            return set(orders.scalars()) | {(p or {}).get("symbol", "") for p in exits.scalars()}
+
     async def exit_check(self) -> dict:
         if self.settings.trading_mode != TradingMode.AUTO:
             return {"skipped": True, "reason": "trading_mode_not_auto"}
@@ -553,8 +591,13 @@ class AutoTradeLoop:
             if opened_at is not None:
                 position.opened_at = opened_at
             try:
-                should_exit = await strategy.should_exit(position, account_ctx, provider)
-                reason = strategy.name
+                swing = isinstance(strategy, SwingDip) and position.asset_class == AssetClass.STOCK
+                if swing:
+                    reason = await strategy.exit_reason(position, provider)
+                    should_exit = reason is not None
+                else:
+                    should_exit = await strategy.should_exit(position, account_ctx, provider)
+                    reason = strategy.name
                 metrics: dict = {}
                 if position.asset_class == AssetClass.OPTION:
                     decision = evaluate_option_exit(
@@ -575,7 +618,7 @@ class AutoTradeLoop:
                         "cost_basis": decision.cost_basis,
                     }
 
-                if eod_flatten and not should_exit:
+                if eod_flatten and not should_exit and not swing:
                     should_exit = True
                     reason = "eod_flatten"
 
@@ -645,7 +688,7 @@ class AutoTradeLoop:
         if row is None:
             return _DEFAULT_EXIT_STRATEGY, None, None
         name = (row.payload or {}).get("strategy")
-        strategy = STRATEGY_REGISTRY.get(name, _DEFAULT_EXIT_STRATEGY)
+        strategy = SWING_REGISTRY.get(name) or STRATEGY_REGISTRY.get(name, _DEFAULT_EXIT_STRATEGY)
         opened_at = row.filled_at or row.submitted_at or row.created_at
         return strategy, opened_at, row
 

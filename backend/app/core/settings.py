@@ -80,6 +80,9 @@ class Settings(BaseSettings):
     risk_min_option_price: float = 1.00
     # Strategies that may not open trades (comma separated).
     auto_trade_disabled_strategies: str = "supply_demand_reversal"
+    # Buy dips in US stock ETFs with shares, held overnight for a few days
+    # (app/strategies/swing_dip.py). Single rules can be turned off above.
+    swing_strategies_enabled: bool = True
     # Exit timers sell trades that are flat after 45 minutes or slightly down
     # after 30-120 minutes, which mostly pays the spread for nothing. Stops,
     # targets, trailing and the end-of-day exit always apply.

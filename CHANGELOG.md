@@ -3,6 +3,22 @@
 Versions follow [Semantic Versioning](https://semver.org/). Each release is
 tagged `vX.Y.Z` on GitHub.
 
+## [0.4.0] — 2026-12-22
+
+### Added
+- Five ETF dip-buying strategies that trade shares and hold overnight:
+  `ibs_reversal`, `williams_dip`, `three_down_days`, `bollinger_dip`,
+  `rsi2_dip` (`SWING_STRATEGIES_ENABLED`). They buy near the open after a dip
+  shows up in the finished daily bar and sell the bounce, with an 8% stop.
+  Position sizes come from the existing per-trade and daily loss limits.
+  Backtest 2006-2026 with those limits: 19 of 21 years positive, about
+  $4,800 a year, worst drawdown about $16,600.
+
+### Tested and not added
+- Opening range breakouts, VWAP holds, gap trades, last-hour momentum,
+  noise-band momentum, trend following, MACD, momentum rotation and turn of
+  month: they lost money after costs or did no better than holding.
+
 ## [0.3.0] — 2026-12-22
 
 A one-year replay of the 20-symbol watchlist found no strategy that earns more
