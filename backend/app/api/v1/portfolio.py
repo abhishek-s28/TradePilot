@@ -4,8 +4,14 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 
 from app.brokers.factory import get_broker, get_paper_engine
+from app.models.domain import Position
 
 router = APIRouter(tags=["portfolio"])
+
+
+def _position(p: Position) -> dict:
+    # market_value counts the 100 shares behind each option contract.
+    return {**p.model_dump(), "market_value": p.market_value}
 
 
 @router.get("/portfolio")
@@ -15,14 +21,14 @@ async def portfolio() -> dict:
     positions = await broker.get_positions()
     return {
         "account": account.model_dump(),
-        "positions": [p.model_dump() for p in positions],
+        "positions": [_position(p) for p in positions],
     }
 
 
 @router.get("/positions")
 async def positions() -> list[dict]:
     broker = await get_broker()
-    return [p.model_dump() for p in await broker.get_positions()]
+    return [_position(p) for p in await broker.get_positions()]
 
 
 @router.get("/orders")

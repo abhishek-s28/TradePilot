@@ -310,13 +310,31 @@ class IBKRBroker(BrokerAdapter):
         # Some Gateway sessions never answer open/completed-order requests,
         # but executions still come back: use fills to learn about orders
         # this connection didn't see (e.g. placed before a restart).
+        by_perm = {o.raw["perm_id"]: o for o in trades.values() if o.raw["perm_id"]}
         for order in await self._orders_from_executions():
             known = trades.get(order.id)
-            if known is None or (
+            if known is None:
+                # A completed order from before a restart has lost its API id
+                # and is listed under permId: the same order, not a second one.
+                twin = by_perm.get(order.raw["perm_id"])
+                if twin is not None:
+                    trades.pop(twin.id, None)
+                    order.raw = _merged(twin.raw, order.raw)
+                trades[order.id] = order
+            elif (
                 known.status not in (OrderStatus.FILLED, OrderStatus.CANCELED)
                 and order.filled_qty > known.filled_qty
             ):
+                order.raw = _merged(known.raw, order.raw)
                 trades[order.id] = order
+            elif (
+                known.status == OrderStatus.FILLED
+                and not known.filled_qty
+                and known.raw["symbol"] == order.raw["symbol"]
+            ):
+                # Completed orders come back without what they filled at.
+                known.filled_qty = order.filled_qty
+                known.avg_fill_price = order.avg_fill_price
         return list(trades.values())
 
     async def _orders_from_executions(self) -> list[BrokerOrder]:
@@ -347,6 +365,7 @@ class IBKRBroker(BrokerAdapter):
                     avg_fill_price=float(ex.avgPrice) or None,
                     raw={
                         "symbol": to_occ(f.contract),
+                        "side": {"BOT": "buy", "SLD": "sell"}.get(getattr(ex, "side", ""), ""),
                         "ib_status": "Execution",
                         "order_id": ex.orderId,
                         "perm_id": ex.permId,
@@ -532,6 +551,7 @@ def _order_from_trade(trade: Any) -> BrokerOrder:
         avg_fill_price=avg if avg > 0 else None,
         raw={
             "symbol": to_occ(trade.contract),
+            **_order_details(trade.order),
             "ib_status": str(st.status),
             "order_id": trade.order.orderId,
             "perm_id": trade.order.permId,
@@ -539,6 +559,31 @@ def _order_from_trade(trade: Any) -> BrokerOrder:
             "rejection_reason": _last_error(trade) if st.status == "Inactive" else None,
         },
     )
+
+
+def _merged(old: dict, new: dict) -> dict:
+    return {**old, **{k: v for k, v in new.items() if v}}
+
+
+_ORDER_TYPES = {"MKT": "market", "LMT": "limit", "STP": "stop", "STP LMT": "stop_limit"}
+
+
+def _order_details(order: Any) -> dict[str, Any]:
+    """What was ordered, for display."""
+    def number(name: str) -> float | None:
+        value = _positive(getattr(order, name, None))
+        return value if value is not None and value < 1e9 else None  # IBKR sends 1.8e308 for "not set"
+
+    kind = str(getattr(order, "orderType", "") or "")
+    return {
+        "side": str(getattr(order, "action", "") or "").lower(),
+        # Completed orders have totalQuantity 0 and the size in filledQuantity.
+        "qty": int(number("totalQuantity") or number("filledQuantity") or 0) or "",
+        "order_type": _ORDER_TYPES.get(kind, kind.lower()),
+        "limit_price": number("lmtPrice") if "LMT" in kind else None,
+        "stop_price": number("auxPrice") if kind.startswith("STP") else None,
+        "time_in_force": str(getattr(order, "tif", "") or "").lower(),
+    }
 
 
 def _last_error(trade: Any) -> str:

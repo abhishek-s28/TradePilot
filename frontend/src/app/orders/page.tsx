@@ -115,9 +115,9 @@ export default function OrdersPage() {
                       <tr key={o.id} className="group">
                         <td className="py-2.5 font-mono font-bold">{o.symbol}</td>
                         <td className="py-2.5">
-                          <Pill tone={o.side === "buy" ? "bull" : "bear"}>{o.side}</Pill>
+                          {o.side ? <Pill tone={o.side === "buy" ? "bull" : "bear"}>{o.side}</Pill> : "—"}
                         </td>
-                        <td className="py-2.5 text-right font-mono">{o.qty}</td>
+                        <td className="py-2.5 text-right font-mono">{o.qty || "—"}</td>
                         <td className="py-2.5 text-muted text-xs">{o.order_type}</td>
                         <td className="py-2.5 text-right font-mono text-muted">
                           {o.limit_price ? `$${fmt(o.limit_price)}` : "—"}
@@ -134,8 +134,8 @@ export default function OrdersPage() {
                           </Pill>
                         </td>
                         <td className="py-2.5 text-[10px] text-muted whitespace-nowrap">
-                          {o.submitted_at
-                            ? new Date(o.submitted_at).toLocaleString()
+                          {o.submitted_at || o.filled_at
+                            ? new Date((o.submitted_at ?? o.filled_at)!).toLocaleString()
                             : "—"}
                         </td>
                         <td className="py-2.5 text-right">

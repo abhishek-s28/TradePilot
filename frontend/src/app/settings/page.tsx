@@ -164,16 +164,18 @@ export default function SettingsPage() {
         </ul>
       </Card>
 
-      <Card>
-        <div className="flex items-start gap-3 text-sm text-muted">
-          <AlertTriangle size={16} className="text-yellow-400 shrink-0 mt-0.5" />
-          <p>
-            This is Phase 1. Mock data is synthetic — useful for development but obviously not
-            tradeable. Switch to <code className="font-mono text-xs">DATA_PROVIDER=alpaca</code>{" "}
-            with your Alpaca keys to get real market data, still paper-traded.
-          </p>
-        </div>
-      </Card>
+      {s?.data_provider === "mock" && (
+        <Card>
+          <div className="flex items-start gap-3 text-sm text-muted">
+            <AlertTriangle size={16} className="text-yellow-400 shrink-0 mt-0.5" />
+            <p>
+              Mock data is synthetic — useful for development but obviously not
+              tradeable. Switch to <code className="font-mono text-xs">DATA_PROVIDER=alpaca</code>{" "}
+              with your Alpaca keys to get real market data, still paper-traded.
+            </p>
+          </div>
+        </Card>
+      )}
     </div>
   );
 }

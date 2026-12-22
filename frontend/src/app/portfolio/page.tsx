@@ -3,7 +3,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { Card, Stat, Pill } from "@/components/primitives";
 import { useMarketStore } from "@/lib/marketStore";
-import { cn } from "@/lib/utils";
+import { cn, formatPnl } from "@/lib/utils";
 import { TrendingUp, TrendingDown, X } from "lucide-react";
 
 interface Position {
@@ -28,7 +28,7 @@ interface Account {
 
 export default function PortfolioPage() {
   const qc = useQueryClient();
-  const { quotes, account: wsAcct } = useMarketStore();
+  const { account: wsAcct } = useMarketStore();
 
   const portfolio = useQuery({
     queryKey: ["portfolio"],
@@ -63,7 +63,7 @@ export default function PortfolioPage() {
           label="Day P&L"
           value={
             <span className={pnlCls(acct?.daily_pnl ?? 0)}>
-              {acct ? `${acct.daily_pnl >= 0 ? "+" : ""}$${fmt(acct.daily_pnl)}` : "—"}
+              {acct ? formatPnl(acct.daily_pnl) : "—"}
             </span>
           }
         />
@@ -81,7 +81,7 @@ export default function PortfolioPage() {
             Market value: <span className="font-mono text-text">${fmt(acct?.positions_value ?? 0)}</span>
           </span>
           <span className={cn("font-mono font-semibold", pnlCls(totalUnreal))}>
-            Unrealized: {totalUnreal >= 0 ? "+" : ""}${fmt(totalUnreal)}
+            Unrealized: {formatPnl(totalUnreal)}
           </span>
         </div>
       )}
@@ -120,10 +120,9 @@ export default function PortfolioPage() {
               </thead>
               <tbody className="divide-y divide-border">
                 {positions.map((p) => {
-                  const live    = quotes[p.symbol]?.last ?? p.current_price;
                   const unreal  = p.unrealized_pnl;
                   const unPct   = p.avg_price > 0
-                    ? ((live - p.avg_price) / p.avg_price) * 100
+                    ? ((p.current_price - p.avg_price) / p.avg_price) * 100
                     : 0;
                   return (
                     <tr key={p.symbol} className="group">
@@ -133,10 +132,10 @@ export default function PortfolioPage() {
                       </td>
                       <td className="py-3 text-right font-mono">{p.qty}</td>
                       <td className="py-3 text-right font-mono text-muted">${fmt(p.avg_price)}</td>
-                      <td className="py-3 text-right font-mono">${fmt(live)}</td>
-                      <td className="py-3 text-right font-mono">${fmt(p.qty * live)}</td>
+                      <td className="py-3 text-right font-mono">${fmt(p.current_price)}</td>
+                      <td className="py-3 text-right font-mono">${fmt(p.market_value)}</td>
                       <td className={cn("py-3 text-right font-mono font-semibold", pnlCls(unreal))}>
-                        {unreal >= 0 ? "+" : ""}${fmt(unreal)}
+                        {formatPnl(unreal)}
                       </td>
                       <td className={cn("py-3 text-right font-mono", pnlCls(unPct))}>
                         {unPct >= 0 ? "+" : ""}{unPct.toFixed(2)}%

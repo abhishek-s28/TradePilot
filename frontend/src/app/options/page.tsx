@@ -163,7 +163,7 @@ export default function OptionsPage() {
         )}
         {chain.isError && (
           <div className="text-bear text-sm py-4 text-center">
-            Failed to load chain. Options data requires an options-enabled Alpaca account.
+            Couldn&apos;t load the option chain from the market data provider.
           </div>
         )}
         {!chain.isLoading && !chain.isError && strikes.length === 0 && (

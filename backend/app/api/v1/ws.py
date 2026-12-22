@@ -9,17 +9,12 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from app.brokers.factory import get_broker
 from app.core.logging import get_logger
-from app.data.factory import get_provider
 from app.services.signal_service import SignalService
 
 log = get_logger(__name__)
 router = APIRouter()
 
-# Default symbols to stream quotes for when client doesn't specify
-_DEFAULT_SYMBOLS = [
-    "AAPL", "MSFT", "NVDA", "TSLA", "AMZN",
-    "GOOGL", "META", "SPY", "QQQ", "AMD",
-]
+_ACCOUNT_INTERVAL_SECONDS = 5
 
 
 class WSManager:
@@ -55,49 +50,23 @@ manager = WSManager()
 
 @router.websocket("/ws/market")
 async def market_ws(ws: WebSocket) -> None:
-    """Streams live quotes + account stats to the frontend every 2 seconds."""
+    """Streams account stats to the dashboard.
+
+    Broker data only: every open dashboard page holds this connection, and
+    market data requests here would come out of the bot's own rate limit.
+    """
     await manager.connect(ws)
-    symbols = list(_DEFAULT_SYMBOLS)
     try:
         while True:
-            provider = await get_provider()
-            broker   = await get_broker()
-
-            # Fetch quotes + account in parallel
-            quotes_task  = provider.get_quotes(symbols)
-            account_task = broker.get_account()
-            quotes, account = await asyncio.gather(
-                quotes_task, account_task, return_exceptions=True
-            )
-
             payload: dict = {"type": "market_update"}
-
-            if isinstance(quotes, dict):
-                payload["quotes"] = {
-                    sym: {
-                        "bid":    q.bid,
-                        "ask":    q.ask,
-                        "last":   q.last,
-                        "mid":    q.mid,
-                        "ts":     q.timestamp.isoformat(),
-                    }
-                    for sym, q in quotes.items()
-                }
+            try:
+                account = await (await get_broker()).get_account()
+            except Exception as exc:  # noqa: BLE001
+                log.warning("market_ws.account_unavailable", error=str(exc))
             else:
-                payload["quotes"] = {}
-
-            if not isinstance(account, Exception):
-                payload["account"] = {
-                    "equity":          account.equity,
-                    "cash":            account.cash,
-                    "buying_power":    account.buying_power,
-                    "positions_value": account.positions_value,
-                    "daily_pnl":       account.daily_pnl,
-                    "open_positions":  account.open_positions,
-                }
-
+                payload["account"] = account.model_dump()
             await ws.send_text(json.dumps(payload, default=str))
-            await asyncio.sleep(2)
+            await asyncio.sleep(_ACCOUNT_INTERVAL_SECONDS)
     except WebSocketDisconnect:
         pass
     except Exception as exc:  # noqa: BLE001

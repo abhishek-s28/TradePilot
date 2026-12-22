@@ -1,7 +1,7 @@
 # Tradebot Makefile.
 # Common dev commands. Run from repo root.
 
-.PHONY: help install backend frontend test lint migrate up down logs reset clean service-install service-uninstall service-status
+.PHONY: help install backend frontend test lint migrate up down logs reset clean service-install service-uninstall service-status dashboard-install dashboard-uninstall
 
 help:
 	@echo "Tradebot dev commands:"
@@ -18,6 +18,8 @@ help:
 	@echo "  make service-install   install macOS background backend service"
 	@echo "  make service-status    show macOS backend service status"
 	@echo "  make service-uninstall remove macOS background backend service"
+	@echo "  make dashboard-install   build the dashboard and start it at every login"
+	@echo "  make dashboard-uninstall stop starting the dashboard at login"
 	@echo "  make clean        remove __pycache__, .pytest_cache, node_modules"
 
 install:
@@ -60,6 +62,12 @@ service-status:
 
 service-uninstall:
 	./scripts/uninstall_macos_launch_agent.sh
+
+dashboard-install:
+	./scripts/install_dashboard_launch_agent.sh
+
+dashboard-uninstall:
+	./scripts/uninstall_macos_launch_agent.sh com.tradebot.frontend
 
 clean:
 	find . -type d -name __pycache__ -prune -exec rm -rf {} +

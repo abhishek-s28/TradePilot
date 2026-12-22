@@ -1,6 +1,6 @@
 [project]
 name = "tradebot"
-version = "0.4.1"
+version = "0.4.2"
 description = "Trading bot platform — stocks & options"
 requires-python = ">=3.11"
 dependencies = [

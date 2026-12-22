@@ -6,8 +6,10 @@ that give the output personality and specialization context.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import random
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -46,7 +48,22 @@ SECTOR_ETFS = {
 WATCHLIST_FOCUS = ["NVDA", "AAPL", "TSLA", "META", "AMD", "PLTR", "COIN", "MSFT", "AMZN", "SPY"]
 
 
+# A brief costs a dozen market data requests, which come out of the bot's own
+# rate limit, so every open dashboard page shares one.
+BRIEF_TTL_SECONDS = 300
+
+
 class ResearchService:
+    def __init__(self) -> None:
+        self._brief: tuple[float, dict[str, Any]] | None = None
+        self._brief_lock = asyncio.Lock()
+
+    async def get_brief(self) -> dict[str, Any]:
+        async with self._brief_lock:
+            if self._brief is None or time.monotonic() - self._brief[0] >= BRIEF_TTL_SECONDS:
+                self._brief = (time.monotonic(), await self.generate_brief())
+            return self._brief[1]
+
     async def generate_brief(self) -> dict[str, Any]:
         """Generate a full research brief across all analyst perspectives."""
         provider = await get_provider()

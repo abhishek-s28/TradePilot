@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import { brokerLabel, isRealMoney } from "@/lib/labels";
 import { Card, Stat, Pill } from "@/components/primitives";
 import { formatUSD, cn } from "@/lib/utils";
 import type { AccountSnapshot } from "@/types/api";
@@ -108,9 +109,8 @@ export default function PaperPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-xl font-semibold">Paper Trading</h1>
         <span className="text-xs text-muted">
-          {market.data?.broker === "alpaca_paper"
-            ? "Alpaca paper broker · real market data · no real money"
-            : "Local simulated account · no real money"}
+          {brokerLabel(market.data?.broker)}
+          {market.data && (isRealMoney(market.data.broker) ? " · REAL MONEY" : " · no real money")}
         </span>
       </div>
 
@@ -130,7 +130,7 @@ export default function PaperPage() {
           {active && (
             <span className="flex items-center gap-1 text-xs text-bull ml-2">
               <span className="w-1.5 h-1.5 rounded-full bg-bull animate-pulse" />
-              LIVE
+              ON
             </span>
           )}
         </span>
@@ -263,8 +263,8 @@ export default function PaperPage() {
       {/* Reset */}
       <Card title="Reset paper account">
         <p className="text-sm text-muted mb-3">
-          Resets only the local simulated paper account. Alpaca paper balances,
-          positions, and orders are managed in Alpaca.
+          Resets only the local simulator. Balances, positions, and orders at IBKR
+          or Alpaca are managed on their own sites.
         </p>
         <div className="flex flex-wrap items-center gap-3">
           <label className="text-sm">
@@ -319,7 +319,7 @@ export default function PaperPage() {
         )}
         {!isLocalPaper && (
           <div className="mt-3 text-xs text-muted">
-            Active broker is {market.data?.broker ?? "loading"}; use Alpaca paper to reset that account.
+            Your active account is {brokerLabel(market.data?.broker)}, which this can&apos;t reset.
           </div>
         )}
       </Card>

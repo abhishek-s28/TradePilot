@@ -3,7 +3,7 @@ import { useEffect } from "react";
 import { useMarketStore } from "@/lib/marketStore";
 
 export function useMarketWS() {
-  const { setQuotes, setAccount, setConnected } = useMarketStore();
+  const { setAccount, setConnected } = useMarketStore();
 
   useEffect(() => {
     let ws: WebSocket | null = null;
@@ -24,7 +24,6 @@ export function useMarketWS() {
         try {
           const msg = JSON.parse(ev.data);
           if (msg.type === "market_update") {
-            if (msg.quotes)  setQuotes(msg.quotes);
             if (msg.account) setAccount(msg.account);
           }
         } catch { /* ignore */ }
@@ -46,5 +45,5 @@ export function useMarketWS() {
       cancelled = true;
       ws?.close();
     };
-  }, [setQuotes, setAccount, setConnected]);
+  }, [setAccount, setConnected]);
 }

@@ -15,6 +15,7 @@ from sqlalchemy import select
 
 from app.database.models import OrderRow, PaperAccount, PositionRow, SystemEvent
 from app.database.session import session_factory
+from app.utils.time import utc_iso
 
 router = APIRouter(prefix="/analytics", tags=["analytics"])
 
@@ -53,8 +54,8 @@ async def trade_journal(limit: int = 200) -> list[dict]:
             "avg_entry": round(r.avg_price, 4),
             "realized_pnl": round(pnl, 2),
             "pnl_pct": round(pnl_pct, 2),
-            "opened_at": r.opened_at.isoformat() if r.opened_at else None,
-            "closed_at": r.closed_at.isoformat() if r.closed_at else None,
+            "opened_at": utc_iso(r.opened_at),
+            "closed_at": utc_iso(r.closed_at),
             "duration_minutes": duration_min,
             "stop_loss": r.stop_loss,
             "take_profit": r.take_profit,
@@ -174,7 +175,7 @@ async def equity_curve() -> list[dict]:
     for i, r in enumerate(closed, 1):
         equity += r.realized_pnl
         curve.append({
-            "time": r.closed_at.isoformat() if r.closed_at else None,
+            "time": utc_iso(r.closed_at),
             "equity": round(equity, 2),
             "trade": i,
             "pnl": round(r.realized_pnl, 2),

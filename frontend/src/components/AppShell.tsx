@@ -5,12 +5,14 @@ import { usePathname } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { useMarketStore } from "@/lib/marketStore";
+import { useMarketWS } from "@/hooks/useMarketWS";
+import { brokerLabel, dataLabel, isRealMoney } from "@/lib/labels";
 import {
   Activity, BarChart3, Bot, Briefcase,
   ClipboardList, Layers, LineChart, Menu,
   Newspaper, Settings, ShieldAlert, TrendingUp, Users, Wallet, X,
 } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { cn, formatPnl, formatUSD } from "@/lib/utils";
 
 const NAV = [
   { href: "/",           label: "Dashboard",       icon: Activity      },
@@ -27,9 +29,19 @@ const NAV = [
   { href: "/settings",   label: "Settings",         icon: Settings      },
 ];
 
+function useMarketStatus() {
+  return useQuery({
+    queryKey: ["market-status"],
+    queryFn: () => api<{ market_open: boolean; data_provider: string; broker: string }>("/market/status"),
+    refetchInterval: 15_000,
+    staleTime: 10_000,
+  }).data;
+}
+
 export function AppShell({ children }: { children: React.ReactNode }) {
   const [open, setOpen] = useState(false);
   const path = usePathname();
+  const status = useMarketStatus();
 
   return (
     <div className="min-h-screen flex bg-bg text-text">
@@ -81,7 +93,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
         {/* Footer */}
         <div className="p-3 text-[10px] text-muted/50 border-t border-border">
-          Alpaca Paper · Live data
+          {brokerLabel(status?.broker)} · {dataLabel(status?.data_provider)}
         </div>
       </aside>
 
@@ -110,18 +122,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 }
 
 function TopBar() {
+  useMarketWS();
   const { account, connected } = useMarketStore();
-
-  const market = useQuery({
-    queryKey: ["market-status"],
-    queryFn: () => api<{ market_open: boolean; data_provider: string; broker: string }>("/market/status"),
-    refetchInterval: 15_000,
-    staleTime: 10_000,
-  });
-
-  const ms = market.data;
-  const fmt = (n: number) =>
-    n?.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const ms = useMarketStatus();
 
   return (
     <div className="flex items-center gap-2 ml-auto text-xs flex-wrap">
@@ -129,12 +132,12 @@ function TopBar() {
       {account && (
         <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded bg-panel2 border border-border">
           <span className="text-muted">Equity</span>
-          <span className="font-mono font-semibold text-text">${fmt(account.equity)}</span>
+          <span className="font-mono font-semibold text-text">{formatUSD(account.equity)}</span>
           <span className={cn(
             "font-mono",
             account.daily_pnl >= 0 ? "text-bull" : "text-bear"
           )}>
-            {account.daily_pnl >= 0 ? "+" : ""}${fmt(account.daily_pnl)}
+            {formatPnl(account.daily_pnl)}
           </span>
         </div>
       )}
@@ -170,8 +173,13 @@ function TopBar() {
       </span>
 
       {/* Provider badge */}
-      <span className="hidden md:block px-2 py-1 rounded bg-panel2 border border-border text-muted">
-        {ms?.data_provider ?? "alpaca"} · {ms?.broker ?? "paper"}
+      <span className={cn(
+        "hidden md:block px-2 py-1 rounded border",
+        isRealMoney(ms?.broker)
+          ? "border-bear/40 bg-bear/10 text-bear font-semibold"
+          : "bg-panel2 border-border text-muted",
+      )}>
+        {brokerLabel(ms?.broker)} · {dataLabel(ms?.data_provider)}
       </span>
     </div>
   );

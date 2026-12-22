@@ -27,6 +27,17 @@ tail -f ~/Library/Logs/tradebot/backend.launchd.err.log
 > service fails with "Operation not permitted". Logs go to
 > `~/Library/Logs/tradebot/` for the same reason.
 
+### Dashboard
+
+```bash
+make dashboard-install
+```
+
+Builds the dashboard and serves it at `http://localhost:3000` after every login.
+Run it again after changing frontend code; it doesn't restart the backend. It
+only accepts connections from this Mac, because it has no login and can place
+and close trades. `make dashboard-uninstall` removes it.
+
 ### With Interactive Brokers
 
 The service only trades while IB Gateway is open and logged in (paper:

@@ -19,6 +19,29 @@ from app.risk.manager import RiskState
 
 log = get_logger(__name__)
 
+_ACTIVE_STATUSES = [
+    OrderStatus.PENDING.value,
+    OrderStatus.SUBMITTED.value,
+    OrderStatus.PARTIALLY_FILLED.value,
+]
+
+
+def _today_start() -> datetime:
+    return datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+async def count_trades_today(broker: BrokerAdapter) -> int:
+    """Orders counted against the daily trade limit for this account."""
+    async with session_factory()() as session:
+        res = await session.execute(
+            select(func.count(OrderRow.id)).where(
+                OrderRow.account.in_(_ledger_account_names(broker)),
+                OrderRow.status.in_([*_ACTIVE_STATUSES, OrderStatus.FILLED.value]),
+                OrderRow.submitted_at >= _today_start(),
+            )
+        )
+    return int(res.scalar() or 0)
+
 
 @dataclass
 class RuntimeRiskContext:
@@ -41,30 +64,14 @@ async def load_runtime_risk_context(
     broker_orders = await _safe_broker_orders(broker)
     account_names = _ledger_account_names(broker)
 
-    today_start = datetime.now(timezone.utc).replace(
-        hour=0, minute=0, second=0, microsecond=0
-    )
-    active_statuses = [
-        OrderStatus.PENDING.value,
-        OrderStatus.SUBMITTED.value,
-        OrderStatus.PARTIALLY_FILLED.value,
-    ]
-    counted_statuses = [*active_statuses, OrderStatus.FILLED.value]
+    today_start = _today_start()
+    trades_today = await count_trades_today(broker)
 
     async with session_factory()() as session:
-        count_res = await session.execute(
-            select(func.count(OrderRow.id)).where(
-                OrderRow.account.in_(account_names),
-                OrderRow.status.in_(counted_statuses),
-                OrderRow.submitted_at >= today_start,
-            )
-        )
-        trades_today = int(count_res.scalar() or 0)
-
         pending_res = await session.execute(
             select(OrderRow).where(
                 OrderRow.account.in_(account_names),
-                OrderRow.status.in_(active_statuses),
+                OrderRow.status.in_(_ACTIVE_STATUSES),
                 OrderRow.submitted_at >= today_start,
             )
         )
