@@ -34,7 +34,15 @@ tagged `vX.Y.Z` on GitHub.
 A one-year replay of the 20-symbol watchlist found no strategy that earns more
 than its trading costs. These changes cut the costs; they do not prove an edge.
 
+### Added
+- IBKR market data (`DATA_PROVIDER=auto`): used automatically once the
+  account's quotes are real-time, Alpaca until then.
+
 ### Changed
+- Option strikes are picked by real delta from the full chain, including
+  weekly expirations in holiday weeks.
+- One option position per stock by default
+  (`RISK_ALLOW_MULTIPLE_OPTION_POSITIONS_PER_UNDERLYING`).
 - Option entries need a spread of 3% or less (was 25%) and a price of at least
   $1.00 (`RISK_MAX_OPTION_SPREAD_PCT`, `RISK_MIN_OPTION_PRICE`).
 - `supply_demand_reversal` no longer opens trades
@@ -47,6 +55,7 @@ than its trading costs. These changes cut the costs; they do not prove an edge.
 
 ### Fixed
 - IBKR: a closing order is not sent again while one is already working.
+- Strategies use the newest price bars. They were reading bars about 13 days old.
 
 ## [0.2.1] — 2026-12-22
 
