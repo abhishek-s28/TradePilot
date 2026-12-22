@@ -83,6 +83,9 @@ class Settings(BaseSettings):
     # Buy dips in US stock ETFs with shares, held overnight for a few days
     # (app/strategies/swing_dip.py). Single rules can be turned off above.
     swing_strategies_enabled: bool = True
+    # Trade as if the account held only this much; 0 uses the whole account. Under
+    # $10,000 the bot holds one ETF dip at a time and trades nothing else.
+    trading_budget_usd: float = 0.0
     # Buy the day's biggest falling stocks at the close and sell them at the next
     # open (app/strategies/overnight_fallers.py). IBKR paper account only.
     overnight_fallers_enabled: bool = True

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import time as time_mod
+from dataclasses import replace
 from datetime import datetime, time, timedelta, timezone
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -33,6 +34,7 @@ from app.models.domain import (
     AssetClass,
     OrderProposal as DomainOrderProposal,
     OrderType,
+    Side,
     TimeInForce,
 )
 from app.risk.loader import load_risk_config
@@ -42,7 +44,7 @@ from app.services.auto_trader import is_auto_trading_enabled, loss_halted_accoun
 from app.services.order_journal import record_broker_order
 from app.strategies import STRATEGY_REGISTRY
 from app.strategies import overnight_fallers as fallers
-from app.strategies.swing_dip import SWING_REGISTRY, in_entry_window, swing_proposals
+from app.strategies.swing_dip import SWING_REGISTRY, in_entry_window, is_small, swing_proposals
 from app.strategies.alpaca_auto import BaseStrategy
 from app.utils.indicators import atr, ema
 
@@ -53,6 +55,7 @@ _OVERNIGHT_REGISTRY = {**SWING_REGISTRY, fallers.NAME: fallers.OvernightFallers(
 _NY = ZoneInfo("America/New_York")
 _EOD_FLATTEN_MINUTES = 10             # before the close, which is 1pm on half days
 _EOD_NO_NEW_ENTRIES_MINUTES = 15
+_STALE_ENTRY_MINUTES = 10             # an unfilled option order this old would only fill on a falling price
 _SWING_SLOTS = 8                      # most ETF positions at the default limits
 _CLOSE_ORDER_RESERVE = _SWING_SLOTS + fallers.MAX_NAMES   # daily orders kept back for share trades near the close
 
@@ -314,10 +317,25 @@ class AutoTradeLoop:
             )
             return {"skipped": True, "reason": "daily_loss_limit_hit"}
 
+        try:
+            await self._cancel_stale_option_entries(broker, now_ny, all_of_them=options_closed)
+        except Exception as exc:  # noqa: BLE001 - tidying up must not stop the scan
+            log.warning("auto_trade_loop.stale_entry_check_failed", error=str(exc))
+
+        budget = self.settings.trading_budget_usd
+        equity = min(account.equity, budget) if budget > 0 else account.equity
+        small = is_small(equity)
+        if equity < account.equity:
+            risk_account = replace(risk_account, equity=equity, buying_power=min(risk_account.buying_power, equity))
+        if small:
+            # One position is the whole account, so percent-of-equity caps don't
+            # apply. The dollar limits still do.
+            config = replace(config, max_trade_pct_equity=1.0, max_total_exposure_pct_equity=1.0)
+
         disabled = {
             n.strip() for n in self.settings.auto_trade_disabled_strategies.split(",") if n.strip()
         }
-        if self._fallers_allowed(broker, disabled):
+        if not small and self._fallers_allowed(broker, disabled):
             try:
                 if fallers.in_entry_window(now_ny):
                     broker = await self._faller_entries(broker, risk_account, positions, state, config)
@@ -334,6 +352,9 @@ class AutoTradeLoop:
                 log.error("auto_trade_loop.swing_failed", error=str(exc))
         if options_closed:
             return {"skipped": True, "reason": "eod_no_new_entries"}
+        if small:
+            log.info("auto_trade_loop.small_account", equity=round(equity, 2), trades="one ETF dip at a time")
+            return {"skipped": True, "reason": "small_account"}
 
         # ── Regime detection — scale caps dynamically ─────────────────────────
         regime = await _detect_market_regime(provider)
@@ -590,6 +611,30 @@ class AutoTradeLoop:
             broker = await self._submit(broker, proposal, decision.risk_score, state)
             room -= 1
         return broker
+
+    async def _cancel_stale_option_entries(self, broker, now_ny: datetime, *, all_of_them: bool) -> None:
+        """Cancel option buys that didn't fill: after ten minutes, and all of them near the close."""
+        now = now_ny.astimezone(timezone.utc)
+        midnight = now_ny.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+        async with session_factory()() as s:
+            rows = (await s.execute(select(OrderRow).where(
+                OrderRow.account == broker.name,
+                OrderRow.asset_class == AssetClass.OPTION.value,
+                OrderRow.side == Side.BUY.value,
+                OrderRow.status.in_(("pending", "submitted")),
+                OrderRow.created_at >= midnight,
+            ))).scalars().all()
+        for row in rows:
+            created = row.created_at if row.created_at.tzinfo else row.created_at.replace(tzinfo=timezone.utc)
+            if not row.broker_order_id or not (
+                all_of_them or now - created >= timedelta(minutes=_STALE_ENTRY_MINUTES)
+            ):
+                continue
+            try:
+                if await broker.cancel_order(row.broker_order_id):
+                    log.info("auto_trade_loop.stale_entry_canceled", symbol=row.symbol, order_id=row.broker_order_id)
+            except Exception as exc:  # noqa: BLE001 - try again next scan
+                log.warning("auto_trade_loop.stale_entry_cancel_failed", symbol=row.symbol, error=str(exc))
 
     def _fallers_allowed(self, broker, disabled: set[str]) -> bool:
         return (

@@ -20,8 +20,18 @@ tagged `vX.Y.Z` on GitHub.
     is about -$4,400 instead of -$11,700, for the same income.
   - It never runs on a real-money account. Turn it off with
     `OVERNIGHT_FALLERS_ENABLED=false`.
+- `TRADING_BUDGET_USD`: trade as if the account held only that much (0, the
+  default, uses all of it). Under $10,000, set this way or by the real balance,
+  the bot holds one ETF dip at a time and trades nothing else. This limits the
+  damage and is not an edge: in the test a $500 cash account about broke even at
+  $0.35 an order and lost money at $1.
 - IBKR market-on-close orders, and `close_position(at_open=True)` for selling in
   the opening auction.
+
+### Fixed
+- Option buys that don't fill are canceled after ten minutes, and all of them 15
+  minutes before the close. One from midday on 22 December filled after the
+  close, four hours later, and was sold at a loss.
 
 ### Changed
 - 18 of the day's orders are kept back for share trades near the close (was 8).

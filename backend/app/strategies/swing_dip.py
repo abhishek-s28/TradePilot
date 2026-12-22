@@ -40,6 +40,12 @@ UNIVERSE = ("SPY", "QQQ", "IWM", "DIA", "XLK", "XLF", "XLE", "XLV", "XLI", "XLP"
 ENTRY_WINDOW = (15, 3)                          # minutes before the close; option scans have stopped by then
 STOP_LOSS_PCT = 0.08
 POSITION_PCT = 0.05                             # of equity, before the dollar limits below
+# Below this, commissions of $0.35 to $1 an order eat several small positions, so
+# the whole account goes into one ETF at a time. That limits the damage; it is not
+# an edge. In the test, a $500 cash account (sale money usable the next day) about
+# broke even over a year at $0.35 an order and lost $47 in the median year at $1.
+SMALL_ACCOUNT_USD = 10_000
+_SMALL_ACCOUNT_POSITION_PCT = 0.98              # leaves something for the commission
 _BAD_DAY_PCT = 0.03                             # a bad day for the whole basket; caps total size
 _MAX_SPREAD_PCT = 0.002
 _MIN_BARS = 210
@@ -200,9 +206,14 @@ def in_entry_window(now: datetime) -> bool:
     return open_day and ENTRY_WINDOW[1] <= minutes_to_close(now) <= ENTRY_WINDOW[0]
 
 
+def is_small(equity: float) -> bool:
+    return equity < SMALL_ACCOUNT_USD
+
+
 def position_budget(equity: float, max_trade_loss: float) -> float:
     """Dollars per position: 5% of equity, but a stop-out may not exceed the per-trade loss limit."""
-    return min(equity * POSITION_PCT, max_trade_loss / STOP_LOSS_PCT)
+    share = _SMALL_ACCOUNT_POSITION_PCT if is_small(equity) else POSITION_PCT
+    return min(equity * share, max_trade_loss / STOP_LOSS_PCT)
 
 
 def total_budget(equity: float, max_daily_loss: float) -> float:
@@ -226,6 +237,8 @@ async def swing_proposals(market, account, positions, config, *, disabled: set[s
                if p.asset_class == AssetClass.STOCK and p.symbol in UNIVERSE)
     room = total_budget(account.equity, config.max_daily_loss_usd) - used
     each = position_budget(account.equity, config.max_trade_loss_usd)
+    if is_small(account.equity):
+        room = each - used                          # one position at a time
     found = []
     wanted = [s for s in UNIVERSE if s not in held and s not in blocked]
     quotes = await market.get_quotes(wanted) if wanted and room >= each / 2 else {}
