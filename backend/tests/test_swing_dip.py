@@ -125,6 +125,18 @@ async def test_only_trades_near_the_close_and_skips_blocked_wide_or_broken_data(
     assert await ask(_Market({"SPY": glitch})) == []
 
 
+async def test_buys_in_the_closing_auction_while_it_takes_orders():
+    async def order(minute, **kw):
+        market = _Market({"SPY": _daily(0.05)})
+        [o] = await sd.swing_proposals(market, ACCOUNT, [], LIMITS, now=CLOSING.replace(minute=minute), **kw)
+        return o
+
+    auction, late, unsupported = await order(46, auctions=True), await order(52, auctions=True), await order(46)
+    assert (auction.order_type, auction.limit_price) == (sd.OrderType.MARKET_ON_CLOSE, None)
+    assert auction.est_cost_usd == late.est_cost_usd and auction.max_risk_usd <= 500
+    assert late.order_type is None and late.limit_price and unsupported.limit_price == late.limit_price
+
+
 async def test_daily_bars_are_fetched_once_a_day():
     market = _Market({})
     for _ in range(3):

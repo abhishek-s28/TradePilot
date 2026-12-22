@@ -117,6 +117,7 @@ def map_status(status: str, filled: float) -> OrderStatus:
 
 class IBKRBroker(BrokerAdapter):
     supports_live = True
+    supports_auctions = True
 
     def __init__(self, *, paper: bool = True, ib: Any | None = None) -> None:
         self._settings = get_settings()
@@ -410,7 +411,8 @@ class IBKRBroker(BrokerAdapter):
         log.warning("ibkr_order.cancel_not_found", order_id=order_id)
         return False
 
-    async def close_position(self, symbol: str) -> BrokerOrder | None:
+    async def close_position(self, symbol: str, *, at_open: bool = False) -> BrokerOrder | None:
+        """Sell at the market now, or with `at_open` in the next opening auction."""
         ib = self._require()
         for item in ib.portfolio(self._account):
             if item.position and to_occ(item.contract) == symbol:
@@ -432,7 +434,7 @@ class IBKRBroker(BrokerAdapter):
                 contract = item.contract
                 if not contract.exchange:
                     contract.exchange = "SMART"
-                order = MarketOrder(action, qty, account=self._account, tif="DAY")
+                order = MarketOrder(action, qty, account=self._account, tif="OPG" if at_open else "DAY")
                 return _order_from_trade(ib.placeOrder(contract, order))
         log.warning("ibkr_position.close_not_found", symbol=symbol)
         return None
@@ -484,7 +486,7 @@ class IBKRBroker(BrokerAdapter):
 
 
 def _build_order(proposal: OrderProposal, account: str):
-    from ib_async import LimitOrder, MarketOrder, StopLimitOrder, StopOrder
+    from ib_async import LimitOrder, MarketOrder, Order, StopLimitOrder, StopOrder
 
     action = "BUY" if proposal.side == Side.BUY else "SELL"
     qty = proposal.qty
@@ -505,6 +507,8 @@ def _build_order(proposal: OrderProposal, account: str):
         return LimitOrder("BUY", qty, net, **common)
     if proposal.order_type == OrderType.MARKET:
         return MarketOrder(action, qty, **common)
+    if proposal.order_type == OrderType.MARKET_ON_CLOSE:
+        return Order(orderType="MOC", action=action, totalQuantity=qty, **common)
     if proposal.order_type == OrderType.LIMIT:
         if proposal.limit_price is None:
             raise ValueError("Limit orders require limit_price.")
@@ -565,7 +569,7 @@ def _merged(old: dict, new: dict) -> dict:
     return {**old, **{k: v for k, v in new.items() if v}}
 
 
-_ORDER_TYPES = {"MKT": "market", "LMT": "limit", "STP": "stop", "STP LMT": "stop_limit"}
+_ORDER_TYPES = {"MKT": "market", "LMT": "limit", "STP": "stop", "STP LMT": "stop_limit", "MOC": "market_on_close"}
 
 
 def _order_details(order: Any) -> dict[str, Any]:

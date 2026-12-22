@@ -53,6 +53,7 @@ class BaseStrategy:
     stop_loss_pct: float = 0.45
     take_profit_pct: float = 0.60
     min_hold_minutes: float = 3.0
+    holds_overnight: bool = False           # True: skips the end-of-day exit and has its own exit_reason
 
     async def should_exit(self, position, account, market) -> bool:
         return _check_exit(position, self.stop_loss_pct, self.take_profit_pct, self.min_hold_minutes)

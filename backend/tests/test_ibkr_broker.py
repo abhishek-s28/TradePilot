@@ -379,6 +379,24 @@ async def test_close_position_does_not_stack_sell_orders():
     assert await broker.close_position("TLT270108C00081000") is not None
 
 
+async def test_auction_orders_buy_at_the_close_and_sell_at_the_open():
+    from app.brokers.ibkr_broker import _build_order
+    from app.models.domain import AssetClass, OrderProposal, OrderType, Side
+
+    buy = _build_order(OrderProposal(
+        symbol="DNA", asset_class=AssetClass.STOCK, side=Side.BUY, qty=446, order_type=OrderType.MARKET_ON_CLOSE,
+        estimated_cost=2995, estimated_max_loss=300, reason="t", risk_score=0.1), "ACCT")
+    assert (buy.orderType, buy.tif, buy.action, buy.totalQuantity, buy.outsideRth) == ("MOC", "DAY", "BUY", 446, False)
+
+    broker, fake = await _connected()
+    fake.items = [SimpleNamespace(contract=Stock("DNA", "SMART", "USD"), position=446.0, marketPrice=6.7,
+                                  averageCost=6.7, unrealizedPNL=0.0, realizedPNL=0.0)]
+    assert await broker.close_position("DNA", at_open=True) is not None
+    order = fake.placed[0].order
+    assert (order.orderType, order.tif, order.action, order.totalQuantity) == ("MKT", "OPG", "SELL", 446)
+    assert await broker.close_position("DNA") is None             # still working: no second sell
+
+
 async def test_orders_from_before_a_restart_are_listed_once_with_their_fill():
     from datetime import datetime, timezone
 

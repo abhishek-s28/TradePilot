@@ -3,6 +3,35 @@
 Versions follow [Semantic Versioning](https://semver.org/). Each release is
 tagged `vX.Y.Z` on GitHub.
 
+## [0.6.0] — 2026-12-22
+
+### Added
+- Overnight fallers (`overnight_fallers`, IBKR paper account only): at 3:45pm
+  the bot screens every heavily traded US stock, buys up to ten that fell 5% or
+  more and sit near the day's low in the closing auction, and sells them in the
+  next opening auction. Each position is about $3,000 at the default limits.
+  - Tested on 2,703 days, 2016-2026, using the prices known at 3:45pm: about
+    16 bp a night after 5 bp of costs (t=3.1), 14 bp (t=2.4) on days not used to
+    choose it. The edge is thin: with IBKR's minimum commission it comes to
+    about $22 a day, 5 of 11 years lost money, and the worst night lost 38% of
+    the money invested.
+  - It never runs on a real-money account. Turn it off with
+    `OVERNIGHT_FALLERS_ENABLED=false`.
+- IBKR market-on-close orders, and `close_position(at_open=True)` for selling in
+  the opening auction.
+
+### Changed
+- 18 of the day's orders are kept back for share trades near the close (was 8).
+- ETF dips are bought in the closing auction on IBKR, at the price the test
+  used. The first limit order, on 22 December, did not fill although the market
+  traded below its price. After 3:49pm, and on Alpaca, limit orders are used.
+
+### Tested and not added
+- Opening-range breakouts on the 20 busiest stocks each morning, gap trades and
+  riding morning trends, on about 1,000 stocks a day over three years. With
+  perfect fills the breakout looks great; with 5 bp of slippage it makes nothing
+  at best.
+
 ## [0.5.0] — 2026-12-22
 
 ### Changed

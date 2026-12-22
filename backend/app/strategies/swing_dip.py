@@ -23,8 +23,13 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 from app.core.logging import get_logger
-from app.market.session import is_us_equity_trading_day, minutes_to_close, regular_close_time
-from app.models.domain import AssetClass, Side
+from app.market.session import (
+    closing_auction_open,
+    is_us_equity_trading_day,
+    minutes_to_close,
+    regular_close_time,
+)
+from app.models.domain import AssetClass, OrderType, Side
 from app.risk.manager import OrderProposal
 from app.strategies.alpaca_auto import BaseStrategy
 
@@ -103,6 +108,8 @@ def signals(daily: pd.DataFrame, name: str) -> tuple[pd.Series, pd.Series]:
 
 class SwingDip(BaseStrategy):
     """One rule. Its position ignores the end-of-day exit and is sold by `exit_reason`."""
+
+    holds_overnight = True
 
     def __init__(self, name: str) -> None:
         self.name = name
@@ -204,8 +211,12 @@ def total_budget(equity: float, max_daily_loss: float) -> float:
 
 
 async def swing_proposals(market, account, positions, config, *, disabled: set[str] = frozenset(),
-                          blocked: set[str] = frozenset(), now: datetime | None = None) -> list[OrderProposal]:
-    """Share orders for today's close, deepest dips first, within the size limits."""
+                          blocked: set[str] = frozenset(), auctions: bool = False,
+                          now: datetime | None = None) -> list[OrderProposal]:
+    """Share orders for today's close, deepest dips first, within the size limits.
+
+    With `auctions` they fill in the closing auction, at the price the test used.
+    Once that stops taking orders, or without it, they are limit orders."""
     now = now or datetime.now(timezone.utc)
     names = [n for n in RULES if n not in disabled]
     if not names or not in_entry_window(now):
@@ -228,6 +239,7 @@ async def swing_proposals(market, account, positions, config, *, disabled: set[s
         name = next((n for n in names if signals(daily, n)[0].iloc[-1]), None)
         if name:
             found.append((float(_ibs(daily).iloc[-1]), symbol, name, quote))
+    at_close = auctions and closing_auction_open(now)
     out: list[OrderProposal] = []
     for ibs, symbol, name, quote in sorted(found, key=lambda f: f[:2]):
         limit = round(quote.ask * 1.0005, 2)
@@ -238,7 +250,8 @@ async def swing_proposals(market, account, positions, config, *, disabled: set[s
         room -= cost
         out.append(OrderProposal(
             strategy_name=name, legs=[], symbol=symbol, underlying=symbol, asset_class=AssetClass.STOCK,
-            side=Side.BUY, qty=qty, limit_price=limit, est_cost_usd=cost,
+            side=Side.BUY, qty=qty, est_cost_usd=cost,
+            limit_price=None if at_close else limit, order_type=OrderType.MARKET_ON_CLOSE if at_close else None,
             max_risk_usd=round(cost * STOP_LOSS_PCT, 2), confidence=_CONFIDENCE, reason=f"{name}_entry",
             signal_values={"ibs": round(ibs, 3), "quote_bid": quote.bid, "quote_ask": quote.ask},
         ))

@@ -41,17 +41,20 @@ from app.risk.runtime import load_runtime_risk_context
 from app.services.auto_trader import is_auto_trading_enabled, loss_halted_account
 from app.services.order_journal import record_broker_order
 from app.strategies import STRATEGY_REGISTRY
-from app.strategies.swing_dip import SWING_REGISTRY, SwingDip, in_entry_window, swing_proposals
+from app.strategies import overnight_fallers as fallers
+from app.strategies.swing_dip import SWING_REGISTRY, in_entry_window, swing_proposals
 from app.strategies.alpaca_auto import BaseStrategy
 from app.utils.indicators import atr, ema
 
 # Fallback exit policy for positions whose opening order can't be matched to a
 # strategy in OrderRow (e.g. pre-existing/manually-opened positions).
 _DEFAULT_EXIT_STRATEGY = BaseStrategy("default_exit")
+_OVERNIGHT_REGISTRY = {**SWING_REGISTRY, fallers.NAME: fallers.OvernightFallers()}
 _NY = ZoneInfo("America/New_York")
 _EOD_FLATTEN_MINUTES = 10             # before the close, which is 1pm on half days
 _EOD_NO_NEW_ENTRIES_MINUTES = 15
-_SWING_ORDER_RESERVE = 8              # daily orders kept back for the ETF trades near the close
+_SWING_SLOTS = 8                      # most ETF positions at the default limits
+_CLOSE_ORDER_RESERVE = _SWING_SLOTS + fallers.MAX_NAMES   # daily orders kept back for share trades near the close
 
 _ENTRY_STRATEGY_ALLOWLIST = frozenset({
     # Directional premium-buying strategies
@@ -195,6 +198,7 @@ class AutoTradeLoop:
         self._scan_task: asyncio.Task | None = None
         self._exit_task: asyncio.Task | None = None
         self._stopping = asyncio.Event()
+        self._screen = fallers.AlpacaScreen()
 
     async def start(self) -> None:
         if self._scan_task and not self._scan_task.done():
@@ -269,7 +273,8 @@ class AutoTradeLoop:
         now_ny = datetime.now(timezone.utc).astimezone(_NY)
         swing_time = self.settings.swing_strategies_enabled and in_entry_window(now_ny)
         options_closed = minutes_to_close(now_ny) <= _EOD_NO_NEW_ENTRIES_MINUTES
-        if options_closed and not swing_time:
+        faller_time = self.settings.overnight_fallers_enabled and fallers.in_entry_window(now_ny)
+        if options_closed and not swing_time and not faller_time:
             log.info("auto_trade_loop.eod_no_new_entries")
             return {"skipped": True, "reason": "eod_no_new_entries"}
 
@@ -312,6 +317,14 @@ class AutoTradeLoop:
         disabled = {
             n.strip() for n in self.settings.auto_trade_disabled_strategies.split(",") if n.strip()
         }
+        if self._fallers_allowed(broker, disabled):
+            try:
+                if fallers.in_entry_window(now_ny):
+                    broker = await self._faller_entries(broker, risk_account, positions, state, config)
+                elif fallers.time_to_prepare(now_ny):
+                    await self._screen.liquid_stocks(now_ny)      # slow the first time: have it ready
+            except Exception as exc:  # noqa: BLE001 - the other strategies still run
+                log.error("auto_trade_loop.fallers_failed", error=str(exc))
         if swing_time:
             try:
                 broker = await self._swing_entries(
@@ -325,7 +338,7 @@ class AutoTradeLoop:
         # ── Regime detection — scale caps dynamically ─────────────────────────
         regime = await _detect_market_regime(provider)
         regime_mults = _regime_risk_multipliers(regime)
-        reserve = _SWING_ORDER_RESERVE if self.settings.swing_strategies_enabled else 0
+        reserve = _CLOSE_ORDER_RESERVE if self.settings.swing_strategies_enabled else 0
         remaining_trades = max(0, config.max_trades_per_day - reserve - state.trades_today)
         remaining_open = max(0, config.max_open_positions - len(positions))
         effective_max_entries = min(
@@ -562,7 +575,8 @@ class AutoTradeLoop:
         blocked = state.pending_symbols | await self._symbols_traded_today()
         room = config.max_open_positions - len(positions)
         for proposal in await swing_proposals(
-            provider, account, positions, config, disabled=disabled, blocked=blocked
+            provider, account, positions, config, disabled=disabled, blocked=blocked,
+            auctions=getattr(broker, "supports_auctions", False),
         ):
             if room <= 0:
                 log.info("auto_trade_loop.rejected", strategy=proposal.strategy_name,
@@ -576,6 +590,43 @@ class AutoTradeLoop:
             broker = await self._submit(broker, proposal, decision.risk_score, state)
             room -= 1
         return broker
+
+    def _fallers_allowed(self, broker, disabled: set[str]) -> bool:
+        return (
+            self.settings.overnight_fallers_enabled
+            and fallers.NAME not in disabled
+            and broker.name == "ibkr_paper"             # unproven with real fills: never real money
+            and getattr(broker, "supports_auctions", False)
+        )
+
+    async def _faller_entries(self, broker, account, positions, state, config):
+        """Market-on-close orders for the day's biggest fallers, sent once a day."""
+        if fallers.NAME in await self._strategies_ordered_today():
+            return broker
+        shares = [p for p in positions if p.asset_class == AssetClass.STOCK]
+        # Option positions are sold before the close, so they don't take a slot.
+        slots = config.max_open_positions - max(_SWING_SLOTS, len(shares))
+        blocked = state.pending_symbols | {p.symbol for p in positions}
+        for proposal in await fallers.faller_proposals(self._screen, config, blocked=blocked, slots=slots):
+            decision = RiskManager().evaluate_order(proposal, account, positions, state, config)
+            if not decision.approved:
+                log.info("auto_trade_loop.rejected", strategy=proposal.strategy_name,
+                         symbol=proposal.symbol, reasons=decision.reasons)
+                continue
+            try:
+                broker = await self._submit(broker, proposal, decision.risk_score, state)
+            except Exception as exc:  # noqa: BLE001 - one refused stock must not stop the rest
+                log.error("auto_trade_loop.submit_failed", strategy=proposal.strategy_name,
+                          symbol=proposal.symbol, error=str(exc))
+        return broker
+
+    async def _strategies_ordered_today(self) -> set[str]:
+        midnight = datetime.now(_NY).replace(hour=0, minute=0, second=0, microsecond=0)
+        async with session_factory()() as s:
+            rows = await s.execute(
+                select(OrderRow.payload).where(OrderRow.created_at >= midnight.astimezone(timezone.utc))
+            )
+            return {(p or {}).get("strategy", "") for p in rows.scalars()}
 
     async def _symbols_traded_today(self) -> set[str]:
         midnight = datetime.now(_NY).replace(hour=0, minute=0, second=0, microsecond=0)
@@ -611,10 +662,14 @@ class AutoTradeLoop:
             if opened_at is not None:
                 position.opened_at = opened_at
             try:
-                swing = isinstance(strategy, SwingDip) and position.asset_class == AssetClass.STOCK
+                swing = strategy.holds_overnight and position.asset_class == AssetClass.STOCK
+                at_open = False
                 if swing:
                     reason = await strategy.exit_reason(position, provider)
                     should_exit = reason is not None
+                    at_open = reason == fallers.SELL_AT_OPEN
+                    if at_open and position.symbol in await self._symbols_traded_today():
+                        continue                        # the order for the open is already in
                 else:
                     should_exit = await strategy.should_exit(position, account_ctx, provider)
                     reason = strategy.name
@@ -643,7 +698,10 @@ class AutoTradeLoop:
                     reason = "eod_flatten"
 
                 if should_exit:
-                    order = await broker.close_position(position.symbol)
+                    order = await (
+                        broker.close_position(position.symbol, at_open=True) if at_open
+                        else broker.close_position(position.symbol)
+                    )
                     if order:
                         closed += 1
                         await self._event(
@@ -708,7 +766,7 @@ class AutoTradeLoop:
         if row is None:
             return _DEFAULT_EXIT_STRATEGY, None, None
         name = (row.payload or {}).get("strategy")
-        strategy = SWING_REGISTRY.get(name) or STRATEGY_REGISTRY.get(name, _DEFAULT_EXIT_STRATEGY)
+        strategy = _OVERNIGHT_REGISTRY.get(name) or STRATEGY_REGISTRY.get(name, _DEFAULT_EXIT_STRATEGY)
         opened_at = row.filled_at or row.submitted_at or row.created_at
         return strategy, opened_at, row
 
@@ -798,7 +856,8 @@ def _to_domain_order(proposal: OrderProposal, risk_score: float) -> DomainOrderP
         side=proposal.side,
         qty=proposal.qty,
         legs=proposal.legs,
-        order_type=OrderType.LIMIT if proposal.limit_price is not None else OrderType.MARKET,
+        order_type=proposal.order_type
+        or (OrderType.LIMIT if proposal.limit_price is not None else OrderType.MARKET),
         limit_price=proposal.limit_price,
         time_in_force=TimeInForce.DAY,
         extended_hours=proposal.extended_hours,

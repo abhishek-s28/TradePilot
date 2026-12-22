@@ -163,6 +163,11 @@ def minutes_to_close(now: datetime) -> float:
     return (close - local).total_seconds() / 60
 
 
+def closing_auction_open(now: datetime) -> bool:
+    """Whether market-on-close orders are still accepted (NYSE stops at 10 minutes to go)."""
+    return is_us_equity_trading_day(now.astimezone(_ET).date()) and minutes_to_close(now) >= 10.75
+
+
 def _is_overnight_equity_session(now_et: datetime) -> bool:
     d = now_et.date()
     t = now_et.time()
