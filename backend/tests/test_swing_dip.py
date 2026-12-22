@@ -13,18 +13,20 @@ from app.strategies import swing_dip as sd
 
 NY = sd.NY
 TODAY = date(2026, 9, 16)                                         # a Wednesday
+YESTERDAY = TODAY - timedelta(days=1)
 MORNING = datetime(2026, 9, 16, 9, 35, tzinfo=NY)
+CLOSING = datetime(2026, 9, 16, 15, 50, tzinfo=NY)
 
 
-def _days(n=260, last=TODAY - timedelta(days=1)):
+def _days(n=260, last=TODAY):
     return [d.date() for d in pd.bdate_range(end=last, periods=n)]
 
 
-def _daily(ibs=0.5, **last):
+def _daily(ibs=0.5, day=TODAY, **last):
     """A steady uptrend whose final bar closes at the given point of its range."""
     close = [100 + i * 0.1 for i in range(260)]
     d = pd.DataFrame({"open": close, "high": [c + 1 for c in close], "low": [c - 1 for c in close], "close": close},
-                     index=_days())
+                     index=_days(last=day))
     d.iloc[-1, d.columns.get_loc("low")] = close[-1] - 2 * ibs
     d.iloc[-1, d.columns.get_loc("high")] = close[-1] + 2 * (1 - ibs)
     for k, v in last.items():
@@ -33,21 +35,31 @@ def _daily(ibs=0.5, **last):
 
 
 class _Market:
-    def __init__(self, frames, quote=(100.0, 100.02)):
-        self.frames, self.quote, self.calls = frames, quote, 0
+    """Quotes trade at the frame's last close; the bar for today still shows an older price."""
+
+    def __init__(self, frames, quote=None):
+        self.frames, self.quote, self.long_calls = frames, quote, 0
+
+    def _frame(self, symbol):
+        return self.frames.get(symbol, _daily())
 
     async def get_bars(self, symbol, timeframe, start, end, **_):
         assert timeframe == "1Day"
-        self.calls += 1
-        d = self.frames.get(symbol, _daily())
+        self.long_calls += (end - start).days > 30
         bars = [Bar(symbol=symbol, timestamp=datetime(i.year, i.month, i.day, 4, tzinfo=timezone.utc),
-                    open=r.open, high=r.high, low=r.low, close=r.close, volume=1) for i, r in d.iterrows()]
-        partial = bars[-1].model_copy(update={"timestamp": datetime(2026, 9, 16, 4, tzinfo=timezone.utc), "close": 1.0})
-        return bars + [partial]                                   # today's unfinished bar must be ignored
+                    open=r.open, high=r.high, low=r.low, close=r.close, volume=1)
+                for i, r in self._frame(symbol).iterrows()]
+        if bars[-1].timestamp.date() == TODAY:
+            bars[-1] = bars[-1].model_copy(update={"close": bars[-1].high})
+        return [b for b in bars if start <= b.timestamp <= end]
 
-    async def get_quote(self, symbol):
-        return Quote(symbol=symbol, bid=self.quote[0], ask=self.quote[1], last=self.quote[0], bid_size=1,
-                     ask_size=1, timestamp=MORNING)
+    async def get_quotes(self, symbols):
+        out = {}
+        for s in symbols:
+            price = float(self._frame(s)["close"].iloc[-1])
+            bid, ask = self.quote or (price - 0.01, price + 0.01)
+            out[s] = Quote(symbol=s, bid=bid, ask=ask, last=bid, bid_size=1, ask_size=1, timestamp=CLOSING)
+        return out
 
 
 @pytest.fixture(autouse=True)
@@ -81,22 +93,25 @@ def test_each_rule_buys_its_dip_and_never_buys_and_sells_the_same_bar():
 
 async def test_orders_stay_inside_the_trade_and_daily_loss_limits():
     market = _Market({s: _daily(0.05) for s in sd.UNIVERSE})
-    orders = await sd.swing_proposals(market, ACCOUNT, [], LIMITS, now=MORNING)
+    orders = await sd.swing_proposals(market, ACCOUNT, [], LIMITS, now=CLOSING)
     assert len(orders) == 8                                       # $1,500 / 3% = $50k at $6,250 each
     assert all(o.max_risk_usd <= 500 and o.asset_class == AssetClass.STOCK for o in orders)
     assert sum(o.est_cost_usd for o in orders) <= 50_000
     held = [_position(s, qty=490) for s in ("SPY",)]              # $49k already in use
-    assert await sd.swing_proposals(market, ACCOUNT, held, LIMITS, now=MORNING) == []
+    assert await sd.swing_proposals(market, ACCOUNT, held, LIMITS, now=CLOSING) == []
 
 
-async def test_only_trades_near_the_open_and_skips_blocked_wide_or_broken_data():
+async def test_only_trades_near_the_close_and_skips_blocked_wide_or_broken_data():
     weak = {"SPY": _daily(0.05)}
 
-    async def ask(market, now=MORNING, **kw):
+    async def ask(market, now=CLOSING, **kw):
         return await sd.swing_proposals(market, ACCOUNT, [], LIMITS, now=now, **kw)
 
     assert [o.symbol for o in await ask(_Market(weak))] == ["SPY"]
-    assert await ask(_Market(weak), now=MORNING.replace(hour=11)) == []
+    for hour, minute in ((9, 35), (15, 30), (15, 58), (16, 5)):
+        assert await ask(_Market(weak), now=CLOSING.replace(hour=hour, minute=minute)) == []
+    assert await ask(_Market({"SPY": _daily(0.05, day=YESTERDAY)})) == []      # no bar for today yet
+    sd._BARS.clear()
     assert await ask(_Market(weak), blocked={"SPY"}) == []
     assert await ask(_Market(weak), disabled=set(sd.RULES)) == []
     assert await ask(_Market(weak, quote=(99.0, 101.0))) == []
@@ -113,13 +128,22 @@ async def test_only_trades_near_the_open_and_skips_blocked_wide_or_broken_data()
 async def test_daily_bars_are_fetched_once_a_day():
     market = _Market({})
     for _ in range(3):
-        await sd.swing_proposals(market, ACCOUNT, [], LIMITS, now=MORNING)
-    assert market.calls == len(sd.UNIVERSE)
+        await sd.swing_proposals(market, ACCOUNT, [], LIMITS, now=CLOSING)
+    assert market.long_calls == len(sd.UNIVERSE)
+
+
+def test_entry_window_follows_half_days_and_holidays():
+    def at(month, day, hour, minute):
+        return sd.in_entry_window(datetime(2026, month, day, hour, minute, tzinfo=NY))
+
+    assert at(9, 16, 15, 45) and at(9, 16, 15, 57) and not at(9, 16, 15, 44)
+    assert at(12, 24, 12, 50) and not at(12, 24, 15, 50)          # closes at 1pm
+    assert not at(12, 25, 15, 50) and not at(12, 26, 15, 50)      # Christmas, Saturday
 
 
 async def test_exit_waits_for_a_finished_day_then_sells_the_bounce():
     s, late = sd.SWING_REGISTRY["ibs_reversal"], MORNING.replace(hour=15, minute=55)
-    bounce = _Market({"SPY": _daily(0.9, close=140.0, high=140.2)})
+    bounce = _Market({"SPY": _daily(0.9, day=YESTERDAY, close=140.0, high=140.2)})
     assert await s.exit_reason(_position(), bounce, MORNING) == "ibs_reversal_bounce"
     assert await s.exit_reason(_position(opened=TODAY), bounce, MORNING) is None
     assert await s.exit_reason(_position(), bounce, MORNING.replace(hour=8)) is None
@@ -149,7 +173,7 @@ async def test_loop_buys_shares_once_and_holds_them_past_the_close(monkeypatch):
             return [_position("SPY"), _position("NVDA")]
 
     class Clock(datetime):
-        at = MORNING
+        at = CLOSING
 
         @classmethod
         def now(cls, tz=None):
@@ -179,7 +203,7 @@ async def test_loop_buys_shares_once_and_holds_them_past_the_close(monkeypatch):
     for _ in range(2):
         await bot._swing_entries(broker, market, ACCOUNT, [], state, LIMITS, set())
     assert [p.symbol for p in placed] == ["SPY"] and placed[0].strategy_name == "ibs_reversal"
-    assert placed[0].limit_price == 100.07 and 0 < state.committed_cost_usd <= 6250
+    assert placed[0].limit_price == round(125.91 * 1.0005, 2) and 0 < state.committed_cost_usd <= 6250
 
     monkeypatch.setattr(loop_module, "is_auto_trading_enabled", lambda: value(True))
     monkeypatch.setattr(loop_module, "get_broker", lambda: value(broker))
@@ -200,3 +224,64 @@ async def test_symbols_traded_today_reads_orders_and_exits(db):
         s.add(SystemEvent(kind="auto_exit", message="x", payload={"symbol": "XLU"}))
         await s.commit()
     assert "XLU" in await loop_module.AutoTradeLoop()._symbols_traded_today()
+
+
+async def test_options_stop_before_the_close_and_only_use_the_allowed_stocks(monkeypatch):
+    from app.market.session import classify_us_equity_session
+
+    class Clock(datetime):
+        at = MORNING
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.at.astimezone(tz)
+
+    scanned, swings = [], []
+
+    class Option:
+        name, min_equity, enabled = "opt", 0, True
+
+        async def scan(self, symbol, account, provider):
+            scanned.append(symbol)
+            return []
+
+    async def value(x):
+        return x
+
+    async def swing(broker, *a):
+        swings.append(Clock.at)
+        return broker
+
+    bot = loop_module.AutoTradeLoop()
+    account = SimpleNamespace(equity=700_000.0, buying_power=700_000.0, cash=700_000.0,
+                              realized_pnl_today=0.0, unrealized_pnl_today=0.0)
+    state = SimpleNamespace(pending_symbols=set(), committed_cost_usd=0.0, trades_today=0, daily_realized_pnl=0.0,
+                            daily_unrealized_pnl=0.0, consecutive_losses=0, last_loss_at=None,
+                            halted_until_next_session=False, market_session="regular")
+    context = SimpleNamespace(broker_account=account, positions=[], risk_account=account, state=state)
+    settings = bot.settings.model_copy(update={
+        "trading_mode": loop_module.TradingMode.AUTO, "swing_strategies_enabled": True,
+        "auto_trade_option_symbols": "SPY, nvda"})
+    monkeypatch.setattr(bot, "settings", settings)
+    monkeypatch.setattr(bot, "_swing_entries", swing)
+    monkeypatch.setattr(loop_module, "datetime", Clock)
+    monkeypatch.setattr(loop_module, "classify_us_equity_session", lambda: classify_us_equity_session(Clock.at))
+    monkeypatch.setattr(loop_module, "is_auto_trading_enabled", lambda: value(True))
+    monkeypatch.setattr(loop_module, "get_broker", lambda: value(SimpleNamespace(name="ibkr_paper")))
+    monkeypatch.setattr(loop_module, "get_provider", lambda: value(object()))
+    monkeypatch.setattr(loop_module, "load_runtime_risk_context", lambda *a, **k: value(context))
+    monkeypatch.setattr(loop_module, "load_risk_config", lambda **k: value(LIMITS))
+    monkeypatch.setattr(loop_module, "_detect_market_regime", lambda p: value("bullish"))
+    monkeypatch.setattr(loop_module, "derived_watchlist", lambda: value(["SPY", "NVDA", "XLF", "META"]))
+    monkeypatch.setattr(loop_module, "STRATEGY_REGISTRY", {"long_directional": Option()})
+
+    await bot.scan_and_trade()
+    assert scanned == ["SPY", "NVDA"] and swings == []            # options only, all day
+    scanned.clear()
+    for at in (CLOSING, datetime(2026, 12, 24, 12, 50, tzinfo=NY)):
+        Clock.at = at
+        assert (await bot.scan_and_trade())["reason"] == "eod_no_new_entries"
+    assert scanned == [] and len(swings) == 2                     # ETF shares only near the close
+    Clock.at = CLOSING.replace(minute=58)
+    await bot.scan_and_trade()
+    assert len(swings) == 2

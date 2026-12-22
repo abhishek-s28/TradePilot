@@ -3,6 +3,28 @@
 Versions follow [Semantic Versioning](https://semver.org/). Each release is
 tagged `vX.Y.Z` on GitHub.
 
+## [0.5.0] — 2026-12-22
+
+### Changed
+- ETF dips are bought in the last 15 minutes before the close, using today's
+  prices so far, instead of the next morning. Sales still happen at a later
+  open. In a 2006-2026 test this beat the old timing for every rule and in both
+  halves of the period (t=2.7), by about $900 a year in 2006-18 and $2,300 in
+  2019-26 at the default limits. With real 3:30pm prices the gain held in
+  2024-26, but that sample is short (t=1.4). It is a backtest, not a promise.
+- Option strategies only trade SPY, QQQ, IWM and NVDA
+  (`AUTO_TRADE_OPTION_SYMBOLS`; empty means the whole watchlist). In the
+  one-year replay these four broke even after costs, while the other 16 lost
+  about 6% per trade. Expect fewer option trades.
+- Eight of the day's orders are kept back for the ETF trades near the close.
+
+### Fixed
+- Half days: positions that must not be held overnight are closed 10 minutes
+  before the 1pm close. The bot used to wait for 3:50pm, when the market was
+  already shut.
+- IBKR daily bars cover regular hours only, like the Alpaca ones, so
+  after-hours prices can't distort the ETF signals.
+
 ## [0.4.2] — 2026-12-22
 
 ### Security

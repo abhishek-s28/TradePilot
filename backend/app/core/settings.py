@@ -83,6 +83,11 @@ class Settings(BaseSettings):
     # Buy dips in US stock ETFs with shares, held overnight for a few days
     # (app/strategies/swing_dip.py). Single rules can be turned off above.
     swing_strategies_enabled: bool = True
+    # Stocks the option strategies may trade; empty means the whole watchlist.
+    # In the one-year replay these four broke even after costs, while the other
+    # 16 lost about 6% per trade: an option that looks tight when bought is sold
+    # at its usual, wider spread.
+    auto_trade_option_symbols: str = "SPY,QQQ,IWM,NVDA"
     # Exit timers sell trades that are flat after 45 minutes or slightly down
     # after 30-120 minutes, which mostly pays the spread for nothing. Stops,
     # targets, trailing and the end-of-day exit always apply.

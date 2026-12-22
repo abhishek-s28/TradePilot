@@ -1,13 +1,15 @@
 """Buy short-term dips in US stock ETFs with shares and sell the bounce.
 
-Signals come from finished daily bars and trade the next morning, so positions
-are held overnight, usually for a few days. Shares are used because an ETF's
-bid/ask spread is a few hundredths of a percent; the same idea through options
-loses its edge to costs.
+Buys in the last minutes before the close, using today's bar so far, and sells
+at a later open, so positions are held overnight, usually for a few days. Shares
+are used because an ETF's bid/ask spread is a few hundredths of a percent; the
+same idea through options loses its edge to costs.
 
-Tested on 14 ETFs from 2006 to 2026 (next-open fills, 5 bp round trip). Every
-rule made money after costs. With the stop and size limits below, the edge over
-simply holding the same amount of SPY is small and not statistically certain.
+Tested on 14 ETFs from 2006 to 2026 (5 bp round trip). Every rule made money
+after costs. Buying at the close beat waiting for the next open, for every rule
+and in both 2006-18 and 2019-26 (t=2.7): dips earn about 7 bp that first night.
+Deciding from real 3:30pm prices kept that gain in 2024-26. The edge over
+holding the same amount of SPY is still small (t=2.3).
 It did not show up in bonds, gold or emerging markets, so keep the universe as
 it is. The rules overlap a lot: most of them buy the same dips.
 """
@@ -21,6 +23,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 from app.core.logging import get_logger
+from app.market.session import is_us_equity_trading_day, minutes_to_close, regular_close_time
 from app.models.domain import AssetClass, Side
 from app.risk.manager import OrderProposal
 from app.strategies.alpaca_auto import BaseStrategy
@@ -29,7 +32,7 @@ log = get_logger(__name__)
 NY = ZoneInfo("America/New_York")
 
 UNIVERSE = ("SPY", "QQQ", "IWM", "DIA", "XLK", "XLF", "XLE", "XLV", "XLI", "XLP", "XLU", "XLY", "SMH", "EFA")
-ENTRY_WINDOW = (time(9, 30), time(10, 30))      # the test buys at the open; later is a different trade
+ENTRY_WINDOW = (15, 3)                          # minutes before the close; option scans have stopped by then
 STOP_LOSS_PCT = 0.08
 POSITION_PCT = 0.05                             # of equity, before the dollar limits below
 _BAD_DAY_PCT = 0.03                             # a bad day for the whole basket; caps total size
@@ -110,7 +113,7 @@ class SwingDip(BaseStrategy):
     async def exit_reason(self, position, market, now: datetime | None = None) -> str | None:
         now = now or datetime.now(timezone.utc)
         local = now.astimezone(NY)
-        if local.weekday() >= 5 or not time(9, 30) <= local.time() < time(16, 0):
+        if local.weekday() >= 5 or not time(9, 30) <= local.time() < regular_close_time(local.date()):
             return None
         cost = abs(position.avg_price * position.qty)
         if cost > 0 and position.unrealized_pnl / cost <= -STOP_LOSS_PCT:
@@ -133,19 +136,44 @@ async def finished_daily_bars(market, symbol: str, now: datetime) -> pd.DataFram
         return _BARS[symbol][1]
     bars = await market.get_bars(symbol, "1Day", now - timedelta(days=420), now)
     d = pd.DataFrame(
-        [(b.timestamp.astimezone(NY).date() if b.timestamp.hour else b.timestamp.date(),
-          b.open, b.high, b.low, b.close) for b in bars],
+        [(_bar_day(b), b.open, b.high, b.low, b.close) for b in bars],
         columns=["day", "open", "high", "low", "close"],
     ).drop_duplicates("day", keep="last").set_index("day").sort_index()
     d = d[d.index < today]
     if len(d) < _MIN_BARS or (today - d.index[-1]).days > 5:
         log.warning("swing.bars_unusable", symbol=symbol, bars=len(d))
         return None
+    d = _checked(d, symbol)
+    if d is not None:
+        _BARS[symbol] = (today, d)
+    return d
+
+
+async def bars_with_today(market, symbol: str, price: float, now: datetime) -> pd.DataFrame | None:
+    """Finished daily bars plus today's so far, as if the day closed at `price`."""
+    finished = await finished_daily_bars(market, symbol, now)
+    if finished is None:
+        return None
+    today = now.astimezone(NY).date()
+    bars = await market.get_bars(symbol, "1Day", now - timedelta(days=1), now)
+    bar = next((b for b in reversed(bars) if _bar_day(b) == today), None)
+    if bar is None:
+        log.warning("swing.no_bar_for_today", symbol=symbol)
+        return None
+    d = finished.copy()
+    d.loc[today] = [bar.open, max(bar.high, price), min(bar.low, price), price]
+    return _checked(d, symbol)
+
+
+def _bar_day(bar) -> date:
+    return bar.timestamp.astimezone(NY).date() if bar.timestamp.hour else bar.timestamp.date()
+
+
+def _checked(d: pd.DataFrame, symbol: str) -> pd.DataFrame | None:
     d = _undo_splits(d)
     if d["close"].pct_change().abs().max() > 0.25:   # not a split we recognize: don't trust it
         log.warning("swing.price_jump_skipped", symbol=symbol)
         return None
-    _BARS[symbol] = (today, d)
     return d
 
 
@@ -161,7 +189,8 @@ def _undo_splits(d: pd.DataFrame) -> pd.DataFrame:
 
 
 def in_entry_window(now: datetime) -> bool:
-    return ENTRY_WINDOW[0] <= now.astimezone(NY).time() < ENTRY_WINDOW[1]
+    open_day = is_us_equity_trading_day(now.astimezone(NY).date())
+    return open_day and ENTRY_WINDOW[1] <= minutes_to_close(now) <= ENTRY_WINDOW[0]
 
 
 def position_budget(equity: float, max_trade_loss: float) -> float:
@@ -176,7 +205,7 @@ def total_budget(equity: float, max_daily_loss: float) -> float:
 
 async def swing_proposals(market, account, positions, config, *, disabled: set[str] = frozenset(),
                           blocked: set[str] = frozenset(), now: datetime | None = None) -> list[OrderProposal]:
-    """Share orders for this morning, deepest dips first, within the size limits."""
+    """Share orders for today's close, deepest dips first, within the size limits."""
     now = now or datetime.now(timezone.utc)
     names = [n for n in RULES if n not in disabled]
     if not names or not in_entry_window(now):
@@ -187,21 +216,20 @@ async def swing_proposals(market, account, positions, config, *, disabled: set[s
     room = total_budget(account.equity, config.max_daily_loss_usd) - used
     each = position_budget(account.equity, config.max_trade_loss_usd)
     found = []
-    for symbol in UNIVERSE:
-        if symbol in held or symbol in blocked:
-            continue
-        daily = await finished_daily_bars(market, symbol, now)
+    wanted = [s for s in UNIVERSE if s not in held and s not in blocked]
+    quotes = await market.get_quotes(wanted) if wanted and room >= each / 2 else {}
+    for symbol, quote in quotes.items():
+        if quote.bid <= 0 or quote.ask < quote.bid or (quote.ask - quote.bid) / quote.ask > _MAX_SPREAD_PCT:
+            log.info("swing.quote_not_ready", symbol=symbol, bid=quote.bid, ask=quote.ask)
+            continue                                # try again next scan
+        daily = await bars_with_today(market, symbol, (quote.bid + quote.ask) / 2, now)
         if daily is None:
             continue
         name = next((n for n in names if signals(daily, n)[0].iloc[-1]), None)
         if name:
-            found.append((float(_ibs(daily).iloc[-1]), symbol, name))
+            found.append((float(_ibs(daily).iloc[-1]), symbol, name, quote))
     out: list[OrderProposal] = []
-    for ibs, symbol, name in sorted(found):
-        quote = await market.get_quote(symbol)
-        if quote.bid <= 0 or quote.ask < quote.bid or (quote.ask - quote.bid) / quote.ask > _MAX_SPREAD_PCT:
-            log.info("swing.quote_not_ready", symbol=symbol, bid=quote.bid, ask=quote.ask)
-            continue                                # try again next scan
+    for ibs, symbol, name, quote in sorted(found, key=lambda f: f[:2]):
         limit = round(quote.ask * 1.0005, 2)
         qty = int(min(each, room) // limit)
         if qty < 1 or room < each / 2:              # no token-sized leftovers
