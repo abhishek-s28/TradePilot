@@ -12,6 +12,12 @@ commission on $3,000 positions about $22 a day (t=1.8) with 5 losing years out
 of 11. Crossing the spread on both sides would leave nothing, hence the
 auctions. The worst night, 6 March 2020, lost 38%: all ten were oil stocks.
 Paper account only, until real fills show that it works.
+
+Nights when more than 30 stocks qualify are skipped: the whole market is falling
+and all ten positions become one bet. Those nights earned about nothing ($0.60 a
+day) and held most of the risk. Skipping them leaves the income where it was and
+takes the worst night from -$11,700 to -$4,400 at the default size. It is a risk
+limit, chosen on data already seen, not a second source of profit.
 """
 from __future__ import annotations
 
@@ -37,6 +43,7 @@ SELL_NOW = "overnight_missed_open"              # the open was missed: sell at t
 ENTRY_WINDOW = (15, 10.75)                      # minutes before the close; NYSE stops taking these orders at 10
 PREPARE_FROM = 90                               # minutes before the close to start loading the stock list
 MAX_NAMES = 10
+MAX_QUALIFYING = 30                             # more than this is a market-wide fall: skip the night
 MIN_DROP, MAX_RANGE_POSITION = 0.05, 0.20
 MIN_PRICE, MIN_VOLUME, MIN_ATR = 5.0, 1_000_000, 0.50
 _HISTORY_DAYS = 14                              # for average volume and ATR
@@ -123,6 +130,9 @@ async def faller_proposals(screen, config, *, blocked: set[str] = frozenset(), s
     each = position_size(config.max_trade_loss_usd, config.max_daily_loss_usd)
     fallers = pick(previous_close, today)
     log.info("fallers.screened", stocks=len(today), fallers=len(fallers), names=[f[1] for f in fallers[:MAX_NAMES]])
+    if len(fallers) > MAX_QUALIFYING:
+        log.info("fallers.night_skipped", reason="market_wide_fall", fallers=len(fallers), limit=MAX_QUALIFYING)
+        return []
     out: list[OrderProposal] = []
     for change, symbol, t in fallers[:MAX_NAMES]:   # a blocked name is skipped, not replaced
         qty = int(each // t.price)

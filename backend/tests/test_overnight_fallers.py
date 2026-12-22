@@ -63,6 +63,14 @@ async def test_orders_go_to_the_closing_auction_within_the_limits():
     assert len(await f.faller_proposals(screen, LIMITS, now=CLOSING, slots=4)) == 4
 
 
+async def test_skips_the_night_when_the_whole_market_is_falling():
+    def market(n):
+        return _Screen({f"S{i:02d}": _today(-0.06 - i / 1000) for i in range(n)} | {"UP": _today(0.02)})
+
+    assert len(await f.faller_proposals(market(30), LIMITS, now=CLOSING)) == 10
+    assert await f.faller_proposals(market(31), LIMITS, now=CLOSING) == []
+
+
 async def test_no_orders_outside_the_window_or_on_incomplete_data():
     screen = _Screen({"A": _today(-0.1)})
     for at in (CLOSING.replace(minute=44), CLOSING.replace(minute=50), CLOSING.replace(hour=11),

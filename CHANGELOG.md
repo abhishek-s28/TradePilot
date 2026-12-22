@@ -15,6 +15,9 @@ tagged `vX.Y.Z` on GitHub.
     choose it. The edge is thin: with IBKR's minimum commission it comes to
     about $22 a day, 5 of 11 years lost money, and the worst night lost 38% of
     the money invested.
+  - Nights when more than 30 stocks qualify are skipped. They earned about
+    nothing in the test and held most of the risk: without them the worst night
+    is about -$4,400 instead of -$11,700, for the same income.
   - It never runs on a real-money account. Turn it off with
     `OVERNIGHT_FALLERS_ENABLED=false`.
 - IBKR market-on-close orders, and `close_position(at_open=True)` for selling in
@@ -32,6 +35,9 @@ tagged `vX.Y.Z` on GitHub.
   riding morning trends, on about 1,000 stocks a day over three years. With
   perfect fills the breakout looks great; with 5 bp of slippage it makes nothing
   at best.
+- The faller rule on exchange-traded funds (t=1.6), calendar effects, and 19 more
+  ETFs for the dip strategy. The dip rules did make money on those 19 as well, in
+  2006-18 and 2019-26, but adding them earned no more at the same limits.
 
 ## [0.5.0] — 2026-12-22
 
