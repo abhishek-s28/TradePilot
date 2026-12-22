@@ -179,8 +179,12 @@ class AlpacaMarketDataProvider(MarketDataProvider):
         end: datetime,
         limit: int = 500,
     ) -> list[Bar]:
+        from alpaca.common.enums import Sort
         from alpaca.data.requests import StockBarsRequest
 
+        # Newest first, then reversed: with ascending order the `limit` cut
+        # kept the OLDEST bars, so a 20-day 5-minute request ended ~13 days
+        # ago and every strategy computed its signals on stale prices.
         tf  = _alpaca_timeframe(timeframe)
         req = StockBarsRequest(
             symbol_or_symbols=symbol,
@@ -189,6 +193,7 @@ class AlpacaMarketDataProvider(MarketDataProvider):
             end=end,
             limit=limit,
             feed=self._feed,
+            sort=Sort.DESC,
         )
         resp = await asyncio.to_thread(self._stock_data.get_stock_bars, req)
         bars: list[Bar] = []
@@ -203,6 +208,7 @@ class AlpacaMarketDataProvider(MarketDataProvider):
                 volume=int(b.volume),
                 vwap=float(b.vwap) if b.vwap else None,
             ))
+        bars.sort(key=lambda b: b.timestamp)
         return bars
 
     async def get_bars_latest(
