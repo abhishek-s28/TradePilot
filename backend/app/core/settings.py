@@ -38,7 +38,7 @@ class Settings(BaseSettings):
     live_trading_unlocked: bool = False
 
     # Data
-    data_provider: Literal["mock", "alpaca", "yahoo"] = "yahoo"
+    data_provider: Literal["mock", "alpaca", "yahoo", "ibkr", "auto"] = "yahoo"
     alpaca_api_key: SecretStr = SecretStr("")
     alpaca_api_secret: SecretStr = SecretStr("")
     alpaca_data_feed: Literal["iex", "sip"] = "iex"
@@ -49,6 +49,10 @@ class Settings(BaseSettings):
     ibkr_host: str = "127.0.0.1"
     ibkr_port: int = 7497
     ibkr_client_id: int = 1
+    # Separate API connection for market data (DATA_PROVIDER=ibkr or auto).
+    ibkr_data_client_id: int = 2
+    # DATA_PROVIDER=auto: how often to re-check whether IBKR data is real-time.
+    data_realtime_check_seconds: float = 300.0
     ibkr_account: str = ""
     # true → only ever trade an IBKR paper account (ids start with "D").
     # Live IBKR additionally needs every gate in can_trade_live.
@@ -68,8 +72,24 @@ class Settings(BaseSettings):
     risk_max_trade_pct_equity: float = 0.15
     risk_max_total_exposure_pct_equity: float = 0.50
     # Entry orders need a real two-sided option quote no wider than this share
-    # of mid. Prices are never synthesized for orders.
-    risk_max_option_spread_pct: float = 0.25
+    # of mid. Prices are never synthesized for orders. In a one-year replay of
+    # the watchlist no strategy earned enough to pay for wider spreads.
+    risk_max_option_spread_pct: float = 0.03
+    # Round-trip commission is about $1.75 a contract, so cheaper options lose
+    # more than 1.75% of their price to it.
+    risk_min_option_price: float = 1.00
+    # Strategies that may not open trades (comma separated).
+    auto_trade_disabled_strategies: str = "supply_demand_reversal"
+    # Buy dips in US stock ETFs with shares, held overnight for a few days
+    # (app/strategies/swing_dip.py). Single rules can be turned off above.
+    swing_strategies_enabled: bool = True
+    # Exit timers sell trades that are flat after 45 minutes or slightly down
+    # after 30-120 minutes, which mostly pays the spread for nothing. Stops,
+    # targets, trailing and the end-of-day exit always apply.
+    option_time_exits_enabled: bool = False
+    # One option position (or pending entry) per stock: stops the bot from
+    # stacking several contracts on the same name across scan cycles.
+    risk_allow_multiple_option_positions_per_underlying: bool = False
 
     # Autonomous trading cadence + session policy
     auto_trade_regular_hours: bool = True

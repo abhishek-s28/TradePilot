@@ -68,3 +68,6 @@ Thumbs.db
 
 # ─── claude code (local machine config) ──────────────────
 .claude/settings.local.json
+
+# Generated backtest results
+backend/app/backtest/artifacts/

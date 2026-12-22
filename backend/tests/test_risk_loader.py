@@ -103,7 +103,7 @@ async def test_non_live_mode_caps_aggressive_persisted_limits(db, monkeypatch):
     assert cfg.max_open_positions == 20
     assert cfg.max_trades_per_day == 80
     assert cfg.max_option_premium_usd == 500.0
-    assert cfg.allow_multiple_option_positions_per_underlying is True
+    assert cfg.allow_multiple_option_positions_per_underlying is False
     assert cfg.min_confidence_regular == 0.62
 
 
@@ -166,3 +166,18 @@ async def test_live_capable_mode_does_not_cap_persisted_limits(db, monkeypatch):
     assert cfg.max_open_positions == 4
     assert cfg.max_trades_per_day == 12
     assert cfg.max_option_premium_usd == 40.0
+
+
+async def test_one_option_position_per_underlying_by_default(db):
+    # Stops the bot stacking several contracts on one stock across cycles
+    # (e.g. a TSLA $420 call, then a TSLA $430 call once the first filled).
+    cfg = await load_risk_config()
+    assert cfg.allow_multiple_option_positions_per_underlying is False
+
+
+async def test_multiple_positions_per_underlying_can_be_enabled(db, monkeypatch):
+    from app.core.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "risk_allow_multiple_option_positions_per_underlying", True)
+    cfg = await load_risk_config()
+    assert cfg.allow_multiple_option_positions_per_underlying is True

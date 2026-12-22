@@ -51,6 +51,7 @@ enforces:
 - Max ticker concentration where configured; exact duplicate contracts/orders are blocked
 - Cooldown after consecutive losses
 - Kill switch (UI-toggleable; nothing trades while active)
+- Daily loss limit: blocks new trades but keeps stop-losses and exits running
 - Stale-data and wide-spread refusals
 - Duplicate-trade prevention
 

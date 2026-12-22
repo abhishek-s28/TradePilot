@@ -45,6 +45,7 @@ def evaluate_option_exit(
     opened_at: datetime | None,
     previous_peak_pnl_pct: float | None = None,
     now: datetime | None = None,
+    time_exits: bool = True,
 ) -> OptionExitDecision:
     """Return an exit decision for a long option position.
 
@@ -109,6 +110,9 @@ def evaluate_option_exit(
 
     if dte <= 1 and pnl_pct <= NEAR_EXPIRY_LOSS_PCT:
         return _decision(True, "near_expiration_cut_loss", position, pnl_pct, peak_pnl_pct, dte, held_minutes)
+
+    if not time_exits:
+        return _decision(False, "hold", position, pnl_pct, peak_pnl_pct, dte, held_minutes)
 
     # ── 7. Stale flat position — thesis is dead, free the capital ──────────
     #    If you're flat (±4%) after 45 min, the setup failed to develop.

@@ -36,7 +36,9 @@ def round_to_tick(price: float) -> float:
     return round(math.floor(price / tick + 1e-9) * tick, 2)
 
 
-async def check_option_quotes(proposal: Any, provider: Any, max_spread_pct: float) -> QuoteCheck:
+async def check_option_quotes(
+    proposal: Any, provider: Any, max_spread_pct: float, min_price: float = 0.0
+) -> QuoteCheck:
     if getattr(proposal, "asset_class", None) != AssetClass.OPTION:
         return QuoteCheck(True, proposal)
     legs = list(getattr(proposal, "legs", None) or [proposal.symbol])
@@ -64,6 +66,8 @@ async def check_option_quotes(proposal: Any, provider: Any, max_spread_pct: floa
         return QuoteCheck(True, proposal)
 
     bid, ask, mid = quotes[legs[0]]
+    if mid < min_price:
+        return QuoteCheck(False, proposal, f"option_too_cheap:{legs[0]}:{mid:.2f}<{min_price:.2f}")
     limit = mid + _MID_IMPROVEMENT * (ask - mid)
     limit = min(ask, max(bid, round_to_tick(limit)))
     qty = int(getattr(proposal, "qty", 1) or 1)

@@ -96,7 +96,8 @@ class MockMarketDataProvider(MarketDataProvider):
         return bars
 
     async def get_options_chain(
-        self, underlying: str, expiration: datetime | None = None
+        self, underlying: str, expiration: datetime | None = None,
+        *, min_dte: int | None = None, max_dte: int | None = None,
     ) -> list[OptionContract]:
         spot = self._price_for(underlying)
         rng = random.Random(_seed_for(underlying + "chain"))

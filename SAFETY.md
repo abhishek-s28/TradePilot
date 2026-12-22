@@ -36,6 +36,11 @@ These are set in `backend/.env.example` and overridable in the DB via the risk U
 Manual orders submitted through `/api/v1/orders` also pass through this risk
 layer before reaching Alpaca and are journaled locally for auditability.
 
+When the daily loss limit is hit, pending orders are canceled and new trades are
+blocked until you turn trading back on. Stop-losses and other exits on that
+account keep running, including after a restart in paper mode. Pressing the kill
+switch, disabling auto-trading, or starting in live-capable mode stops exits too.
+
 When live trading is not possible, the loader applies conservative caps so stale
 DB/UI settings cannot make the options bot overtrade:
 - daily loss cap: `$1,500`

@@ -6,7 +6,7 @@ as long as the backend process is alive.
 ## Install macOS Background Service
 
 ```bash
-cd /Users/shah/Downloads/tradebot
+cd /Users/shah/tradebot
 make service-install
 ```
 
@@ -18,13 +18,22 @@ Useful commands:
 ```bash
 make service-status
 make service-uninstall
-tail -f ~/Library/Logs/tradebot/backend.out.log
-tail -f ~/Library/Logs/tradebot/backend.err.log
+tail -f ~/Library/Logs/tradebot/backend.launchd.out.log
+tail -f ~/Library/Logs/tradebot/backend.launchd.err.log
 ```
 
-> **Note:** Log files are written to `~/Library/Logs/tradebot/` (not `logs/` inside the
-> project) because macOS LaunchAgent security prevents log writes to paths under
-> `~/Downloads/`. If you reinstall the service this is handled automatically.
+> **Note:** Keep the project outside `~/Desktop`, `~/Documents` and `~/Downloads`.
+> macOS privacy protection stops LaunchAgents from reading those folders, so the
+> service fails with "Operation not permitted". Logs go to
+> `~/Library/Logs/tradebot/` for the same reason.
+
+### With Interactive Brokers
+
+The service only trades while IB Gateway is open and logged in (paper:
+IB API + Paper Trading, API port 4002, Read-Only API off). IBKR restarts the
+Gateway daily and asks for a full login with two-factor about once a week;
+until you log back in, the bot keeps retrying the connection and places no
+orders. See `IBKR_SETUP.md`.
 
 ### Preventing sleep
 

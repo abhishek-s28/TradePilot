@@ -102,3 +102,13 @@ async def test_rows_beyond_lookup_cap_are_not_marked_stale(db, monkeypatch):
     statuses = sorted([(await _row("x1")).status, (await _row("x2")).status])
     assert result["lookups"] == 1
     assert statuses == ["canceled", "submitted"]
+
+
+async def test_fill_smaller_than_order_qty_is_partial(db):
+    async with session_factory()() as s:
+        s.add(OrderRow(id="p", account="alpaca_paper", symbol="X", asset_class="option",
+                       side="buy", qty=3, order_type="limit", status="submitted",
+                       broker_order_id="p", submitted_at=NOW))
+        await s.commit()
+    await sync_orders(_Broker([BrokerOrder("p", OrderStatus.FILLED, 1, 2.0, {})]), now=NOW)
+    assert (await _row("p")).status == "partially_filled"

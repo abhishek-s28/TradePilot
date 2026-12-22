@@ -3,6 +3,76 @@
 Versions follow [Semantic Versioning](https://semver.org/). Each release is
 tagged `vX.Y.Z` on GitHub.
 
+## [0.4.1] — 2026-12-22
+
+### Fixed
+- Hitting the daily loss limit no longer switches off stop-losses and exits.
+  It blocks new trades until trading is turned back on. The kill switch,
+  disabling auto-trading and starting in live mode still stop everything.
+
+### Added
+- `/auto-trading/status` reports `exits_active`.
+
+## [0.4.0] — 2026-12-22
+
+### Added
+- Five ETF dip-buying strategies that trade shares and hold overnight:
+  `ibs_reversal`, `williams_dip`, `three_down_days`, `bollinger_dip`,
+  `rsi2_dip` (`SWING_STRATEGIES_ENABLED`). They buy near the open after a dip
+  shows up in the finished daily bar and sell the bounce, with an 8% stop.
+  Position sizes come from the existing per-trade and daily loss limits.
+  Backtest 2006-2026 with those limits: 19 of 21 years positive, about
+  $4,800 a year, worst drawdown about $16,600.
+
+### Tested and not added
+- Opening range breakouts, VWAP holds, gap trades, last-hour momentum,
+  noise-band momentum, trend following, MACD, momentum rotation and turn of
+  month: they lost money after costs or did no better than holding.
+
+## [0.3.0] — 2026-12-22
+
+A one-year replay of the 20-symbol watchlist found no strategy that earns more
+than its trading costs. These changes cut the costs; they do not prove an edge.
+
+### Added
+- IBKR market data (`DATA_PROVIDER=auto`): used automatically once the
+  account's quotes are real-time, Alpaca until then.
+
+### Changed
+- Option strikes are picked by real delta from the full chain, including
+  weekly expirations in holiday weeks.
+- One option position per stock by default
+  (`RISK_ALLOW_MULTIPLE_OPTION_POSITIONS_PER_UNDERLYING`).
+- Option entries need a spread of 3% or less (was 25%) and a price of at least
+  $1.00 (`RISK_MAX_OPTION_SPREAD_PCT`, `RISK_MIN_OPTION_PRICE`).
+- `supply_demand_reversal` no longer opens trades
+  (`AUTO_TRADE_DISABLED_STRATEGIES`).
+- Flat and slightly losing options are no longer sold on a timer
+  (`OPTION_TIME_EXITS_ENABLED`). Stops, targets, trailing and the end-of-day
+  exit are unchanged.
+- The backtest behind the live-trading gate now replays the real strategy and
+  exit code. The old one never ran a strategy.
+
+### Fixed
+- IBKR: a closing order is not sent again while one is already working.
+- Strategies use the newest price bars. They were reading bars about 13 days old.
+
+## [0.2.1] — 2026-12-22
+
+### Fixed
+- IBKR: every Gateway request now has a 15s deadline. A completed-orders
+  request that IB Gateway never answered froze the scan loop after startup.
+- IBKR: orders keep one id for their whole life (`oid-<client>-<order>`);
+  keying on permId, which arrives after submit, lost track of new orders.
+- IBKR: fills are also read from executions, so an order placed before a
+  restart is still marked filled when the Gateway won't list orders.
+- Order sync: a fill smaller than the order size is recorded as
+  `partially_filled`.
+
+### Changed
+- Docs: project lives in `~/tradebot`; the background service can't run from
+  `~/Desktop`, `~/Documents` or `~/Downloads`.
+
 ## [0.2.0] — 2026-12-21
 
 ### Added

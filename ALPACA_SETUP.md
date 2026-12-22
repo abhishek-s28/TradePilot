@@ -8,7 +8,7 @@ prove the bot over time, then move to live routing only after review.
 Use this prompt when you want Codex to configure or audit the Alpaca connection:
 
 ```text
-You are working in /Users/shah/Downloads/tradebot. Configure the bot for Alpaca the professional way.
+You are working in /Users/shah/tradebot. Configure the bot for Alpaca the professional way.
 
 Goals:
 - Never hard-code API keys or print secrets.
@@ -92,7 +92,7 @@ curl -X POST 'http://localhost:8000/risk/kill-switch?active=true'
 Backend:
 
 ```bash
-cd /Users/shah/Downloads/tradebot/backend
+cd /Users/shah/tradebot/backend
 source .venv/bin/activate
 uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
@@ -100,7 +100,7 @@ uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 Frontend:
 
 ```bash
-cd /Users/shah/Downloads/tradebot/frontend
+cd /Users/shah/tradebot/frontend
 npm run dev
 ```
 
@@ -130,7 +130,7 @@ kept regular-hours only. Stops and targets are monitored by a separate exit loop
 For a personal Mac, install the LaunchAgent:
 
 ```bash
-cd /Users/shah/Downloads/tradebot
+cd /Users/shah/tradebot
 make service-install
 ```
 

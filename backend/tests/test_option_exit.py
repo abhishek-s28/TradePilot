@@ -82,3 +82,18 @@ def test_option_exit_holds_before_min_hold_without_severe_loss():
 
     assert decision.should_exit is False
     assert decision.reason == "min_hold"
+
+
+def test_time_exits_can_be_switched_off_but_stops_cannot():
+    now = datetime(2026, 9, 14, 12, 0, tzinfo=NY)
+    opened = now - timedelta(minutes=180)
+
+    def exit_for(pnl, **kw):
+        pos = _pos("SPY261016C00500000", avg=1.0, current=1.0 + pnl, pnl=pnl * 100)
+        return evaluate_option_exit(pos, opened_at=opened, now=now, **kw)
+
+    assert exit_for(0.0).reason == "stale_flat_position"
+    assert exit_for(-0.15).reason == "extended_hold_loser"
+    assert not exit_for(0.0, time_exits=False).should_exit
+    assert not exit_for(-0.15, time_exits=False).should_exit
+    assert exit_for(-0.40, time_exits=False).reason == "hard_stop_loss"

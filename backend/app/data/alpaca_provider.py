@@ -21,6 +21,16 @@ from app.core.logging import get_logger
 from app.core.settings import get_settings
 from app.data.base import MarketDataProvider
 from app.models.domain import Bar, NewsItem, OptionContract, OptionRight, Quote
+from app.data.option_math import (  # noqa: F401 - re-exported for callers/tests
+    _DEFAULT_IV,
+    _RISK_FREE_RATE,
+    _bs_price,
+    _estimate_delta,
+    _implied_vol,
+    _norm_cdf,
+    _years_to_expiry,
+    weekly_expiries,
+)
 
 if TYPE_CHECKING:
     pass
@@ -28,6 +38,11 @@ if TYPE_CHECKING:
 log = get_logger(__name__)
 
 _CHAIN_TTL_SECONDS = 25.0
+# Chain scope: strikes within ±20% of the stock price, expirations up to 46
+# days out (strategies use up to 45 DTE).
+_CHAIN_STRIKE_BAND = 0.20
+_CHAIN_MAX_DAYS = 46
+_CHAIN_MAX_PAGES = 5
 
 _TF_MAP = {
     "1m":  ("Minute", 1),
@@ -62,6 +77,7 @@ def _alpaca_timeframe(tf_str: str):
 
 class AlpacaMarketDataProvider(MarketDataProvider):
     name = "alpaca"
+    supplies_implied_volatility = False
 
     def __init__(self) -> None:
         s = get_settings()
@@ -174,8 +190,12 @@ class AlpacaMarketDataProvider(MarketDataProvider):
         end: datetime,
         limit: int = 500,
     ) -> list[Bar]:
+        from alpaca.common.enums import Sort
         from alpaca.data.requests import StockBarsRequest
 
+        # Newest first, then reversed: with ascending order the `limit` cut
+        # kept the OLDEST bars, so a 20-day 5-minute request ended ~13 days
+        # ago and every strategy computed its signals on stale prices.
         tf  = _alpaca_timeframe(timeframe)
         req = StockBarsRequest(
             symbol_or_symbols=symbol,
@@ -184,6 +204,7 @@ class AlpacaMarketDataProvider(MarketDataProvider):
             end=end,
             limit=limit,
             feed=self._feed,
+            sort=Sort.DESC,
         )
         resp = await asyncio.to_thread(self._stock_data.get_stock_bars, req)
         bars: list[Bar] = []
@@ -198,6 +219,7 @@ class AlpacaMarketDataProvider(MarketDataProvider):
                 volume=int(b.volume),
                 vwap=float(b.vwap) if b.vwap else None,
             ))
+        bars.sort(key=lambda b: b.timestamp)
         return bars
 
     async def get_bars_latest(
@@ -223,16 +245,19 @@ class AlpacaMarketDataProvider(MarketDataProvider):
         underlying: str,
         expiration: datetime | None = None,
         spot: float = 0.0,
+        *,
+        min_dte: int | None = None,
+        max_dte: int | None = None,
     ) -> list[OptionContract]:
         # Several strategies request the same chain for the same symbol within
         # one scan cycle. OptionContract is frozen, so sharing results is safe.
-        key = (underlying, expiration.date() if expiration else None, round(spot, 2))
+        key = (underlying, expiration.date() if expiration else None, round(spot, 2), min_dte, max_dte)
         cache = self.__dict__.setdefault("_chain_cache", {})
         hit = cache.get(key)
         now_mono = time.monotonic()
         if hit and now_mono - hit[0] < _CHAIN_TTL_SECONDS:
             return list(hit[1])
-        out = await self._fetch_options_chain(underlying, expiration, spot)
+        out = await self._fetch_options_chain(underlying, expiration, spot, min_dte, max_dte)
         cache[key] = (now_mono, out)
         if len(cache) > 500:
             for k, (ts, _) in list(cache.items()):
@@ -245,50 +270,78 @@ class AlpacaMarketDataProvider(MarketDataProvider):
         underlying: str,
         expiration: datetime | None,
         spot: float,
+        min_dte: int | None = None,
+        max_dte: int | None = None,
     ) -> list[OptionContract]:
+        from alpaca.data.requests import OptionChainRequest
         from alpaca.trading.requests import GetOptionContractsRequest
 
-        expiration_dates = (
-            [expiration.date()]
-            if expiration
-            else _upcoming_weekly_expirations(datetime.now(timezone.utc), count=5)
-        )
+        # Strategies pick strikes by delta, and delta needs the stock price.
+        # The price also bounds which strikes are worth fetching.
+        if spot <= 0:
+            spot = await self._underlying_price(underlying)
+        band: dict = {}
+        if spot > 0:
+            band = {
+                "strike_price_gte": str(round(spot * (1 - _CHAIN_STRIKE_BAND), 2)),
+                "strike_price_lte": str(round(spot * (1 + _CHAIN_STRIKE_BAND), 2)),
+            }
 
+        now_utc = datetime.now(timezone.utc)
+        if expiration:
+            exp_lo = exp_hi = expiration.date()
+        else:
+            today = now_utc.date()
+            exp_lo = today + timedelta(days=max(0, min_dte or 0))
+            exp_hi = today + timedelta(days=min(_CHAIN_MAX_DAYS, max_dte + 1 if max_dte is not None else _CHAIN_MAX_DAYS))
+            if exp_hi < exp_lo:
+                return []
+
+        # Every page: Alpaca returns 100 contracts by default, lowest strikes
+        # first, which used to drop most puts and every strike near the price.
         contracts = []
-        for exp_date in expiration_dates:
+        page_token = None
+        for _ in range(_CHAIN_MAX_PAGES):
             req = GetOptionContractsRequest(
                 underlying_symbols=[underlying],
-                expiration_date=exp_date,
                 status="active",
+                expiration_date_gte=exp_lo,
+                expiration_date_lte=exp_hi,
+                limit=10000,
+                page_token=page_token,
+                **band,
             )
             result = await asyncio.to_thread(self._trading.get_option_contracts, req)
             contracts.extend(result.option_contracts or [])
+            page_token = getattr(result, "next_page_token", None)
+            if not page_token:
+                break
+        if not expiration:
+            contracts = _weekly_expirations_only(contracts)
 
-        symbols = [c.symbol for c in contracts]
-        quotes_by_symbol: dict = {}
-        if symbols:
-            from alpaca.data.requests import OptionLatestQuoteRequest
+        # One snapshot request per expiration returns quotes (and Greeks
+        # when Alpaca has them) for the whole strike range.
+        async def _snapshots(exp_date):
+            req = OptionChainRequest(
+                underlying_symbol=underlying,
+                expiration_date=exp_date,
+                **band,
+            )
+            try:
+                return await asyncio.to_thread(self._option_data.get_option_chain, req) or {}
+            except Exception as exc:
+                log.warning("options_chain.quotes_unavailable", symbol=underlying,
+                            expiration=str(exp_date), error=str(exc))
+                return {}
 
-            async def _fetch_batch(batch):
-                qreq = OptionLatestQuoteRequest(symbol_or_symbols=batch)
-                try:
-                    resp = await asyncio.to_thread(
-                        self._option_data.get_option_latest_quote, qreq
-                    )
-                    return dict(resp) if resp else {}
-                except Exception:
-                    return {}
+        snapshots: dict = {}
+        for result in await asyncio.gather(*(_snapshots(d) for d in sorted({c.expiration_date for c in contracts}))):
+            snapshots.update(result)
 
-            tasks = [_fetch_batch(symbols[i: i + 100]) for i in range(0, len(symbols), 100)]
-            raw_results = await asyncio.gather(*tasks, return_exceptions=True)
-            for r in raw_results:
-                if isinstance(r, dict):
-                    quotes_by_symbol.update(r)
-
-        now_utc = datetime.now(timezone.utc)
         out: list[OptionContract] = []
         for c in contracts:
-            q   = quotes_by_symbol.get(c.symbol)
+            snap = snapshots.get(c.symbol)
+            q = getattr(snap, "latest_quote", None)
             bid = float(q.bid_price) if q and getattr(q, "bid_price", None) else 0.0
             ask = float(q.ask_price) if q and getattr(q, "ask_price", None) else 0.0
 
@@ -297,14 +350,20 @@ class AlpacaMarketDataProvider(MarketDataProvider):
             expiry = datetime.combine(
                 c.expiration_date, datetime.min.time(), tzinfo=timezone.utc
             )
-            dte = max(0, (expiry - now_utc).days)
 
             # No quote → leave bid/ask at 0 so strategies skip the contract.
             # (Model-estimated prices used to fill the gap and became limit
             # prices for orders that never filled.)
 
-            est_delta = _estimate_delta(spot, strike, dte, right) if spot > 0 else None
+            greeks = getattr(snap, "greeks", None)
+            delta = getattr(greeks, "delta", None)
+            if delta is None and spot > 0:
+                mid = (bid + ask) / 2 if bid > 0 and ask > 0 else 0.0
+                delta = _estimate_delta(spot, strike, _years_to_expiry(expiry, now_utc), right, mid)
 
+            # implied_volatility is deliberately left unset: several premium-
+            # selling strategies (one sells naked strangles) gate on it and
+            # have never traded; filling it in would switch them on.
             out.append(OptionContract(
                 symbol=c.symbol,
                 underlying=underlying,
@@ -315,9 +374,21 @@ class AlpacaMarketDataProvider(MarketDataProvider):
                 ask=ask,
                 last=(bid + ask) / 2 if bid > 0 and ask > 0 else 0.0,
                 open_interest=int(c.open_interest or 0),
-                delta=est_delta,
+                delta=float(delta) if delta is not None else None,
             ))
         return out
+
+    async def _underlying_price(self, symbol: str) -> float:
+        """Stock price for delta: quote midpoint, else last trade; 0 if unknown
+        (contracts then carry no delta and strategies skip them)."""
+        try:
+            q = await self.get_quote(symbol)
+        except Exception as exc:
+            log.warning("options_chain.spot_unavailable", symbol=symbol, error=str(exc))
+            return 0.0
+        if q.bid > 0 and q.ask > 0:
+            return (q.bid + q.ask) / 2
+        return q.last if q.last > 0 else 0.0
 
     async def get_option_quote(self, occ_symbol: str) -> OptionContract:
         from alpaca.data.requests import OptionLatestQuoteRequest
@@ -408,75 +479,6 @@ def _iso(value) -> str | None:
     return str(value)
 
 
-def _upcoming_weekly_expirations(now: datetime, count: int = 5) -> list:
-    """Return upcoming Friday expirations, including today when applicable."""
-    cursor = now.date()
-    expirations = []
-    while len(expirations) < count:
-        days_until_friday = (4 - cursor.weekday()) % 7
-        friday = cursor + timedelta(days=days_until_friday)
-        if friday not in expirations:
-            expirations.append(friday)
-        cursor = friday + timedelta(days=1)
-    return expirations
-
-
-def _norm_cdf(x: float) -> float:
-    """Abramowitz & Stegun approximation of the standard normal CDF."""
-    t = 1.0 / (1.0 + 0.2316419 * abs(x))
-    poly = t * (0.319381530 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))))
-    pdf  = math.exp(-0.5 * x * x) / math.sqrt(2 * math.pi)
-    result = 1.0 - pdf * poly
-    return result if x >= 0 else 1.0 - result
-
-
-def _estimate_option_price(
-    spot: float,
-    strike: float,
-    dte: int,
-    right: OptionRight,
-    iv: float = 0.35,
-    r: float = 0.05,
-) -> tuple[float, float]:
-    """Black-Scholes synthetic bid/ask for paper-trading when live quotes absent."""
-    if spot <= 0:
-        intrinsic = 0.05
-        return (round(intrinsic * 0.90, 2), round(intrinsic * 1.10 + 0.05, 2))
-    if dte <= 0:
-        intrinsic = max(0.01, (spot - strike) if right == OptionRight.CALL else (strike - spot))
-        return (round(intrinsic * 0.90, 2), round(intrinsic * 1.10, 2))
-    try:
-        T  = dte / 252.0
-        d1 = (math.log(spot / strike) + (r + 0.5 * iv * iv) * T) / (iv * math.sqrt(T))
-        d2 = d1 - iv * math.sqrt(T)
-        disc = math.exp(-r * T)
-        if right == OptionRight.CALL:
-            price = spot * _norm_cdf(d1) - strike * disc * _norm_cdf(d2)
-        else:
-            price = strike * disc * _norm_cdf(-d2) - spot * _norm_cdf(-d1)
-        price = max(0.05, round(price, 2))
-        half_spread = max(0.05, round(price * 0.04, 2))  # ~8% synthetic spread
-        return (round(price - half_spread, 2), round(price + half_spread, 2))
-    except (ValueError, ZeroDivisionError):
-        fallback = max(0.05, round(spot * 0.02, 2))
-        return (round(fallback * 0.90, 2), round(fallback * 1.10, 2))
-
-
-def _estimate_delta(
-    spot: float,
-    strike: float,
-    dte: int,
-    right: OptionRight,
-    iv: float = 0.35,
-    r: float = 0.05,
-) -> float | None:
-    """Estimate Black-Scholes delta when the chain doesn't carry Greeks."""
-    if spot <= 0 or dte <= 0:
-        return None
-    try:
-        T  = dte / 252.0
-        d1 = (math.log(spot / strike) + (r + 0.5 * iv * iv) * T) / (iv * math.sqrt(T))
-        delta = _norm_cdf(d1) if right == OptionRight.CALL else _norm_cdf(d1) - 1.0
-        return round(delta, 4)
-    except (ValueError, ZeroDivisionError):
-        return None
+def _weekly_expirations_only(contracts: list) -> list:
+    keep = weekly_expiries(c.expiration_date for c in contracts)
+    return [c for c in contracts if c.expiration_date in keep]

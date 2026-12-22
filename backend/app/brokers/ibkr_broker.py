@@ -42,6 +42,18 @@ _OCC = re.compile(r"^(?P<root>[A-Z.]{1,6})(?P<date>\d{6})(?P<right>[CP])(?P<stri
 # permId is assigned by IBKR shortly after submit; wait this long for it.
 _PERM_ID_WAIT_SECONDS = 3.0
 _FX_TTL_SECONDS = 3600.0
+# IB Gateway sometimes never answers a request (seen with completed orders).
+# Every awaited request gets a deadline so one silent reply cannot freeze the
+# scan or exit loops.
+_REQUEST_TIMEOUT_SECONDS = 15.0
+_COMPLETED_RETRY_SECONDS = 600.0
+
+
+async def _timed(awaitable, what: str):
+    try:
+        return await asyncio.wait_for(awaitable, _REQUEST_TIMEOUT_SECONDS)
+    except asyncio.TimeoutError as exc:
+        raise TimeoutError(f"IBKR {what} timed out after {_REQUEST_TIMEOUT_SECONDS:.0f}s") from exc
 
 
 class NotYetEnabledError(RuntimeError):
@@ -113,6 +125,7 @@ class IBKRBroker(BrokerAdapter):
         self._account = ""
         self._pnl = None
         self._fx: tuple[str, float, float] | None = None  # (base, fetched_at, rate)
+        self._completed_retry_at = 0.0
         self.name = "ibkr_paper" if paper else "ibkr_live"
         self.supports_live = not paper
 
@@ -179,7 +192,7 @@ class IBKRBroker(BrokerAdapter):
 
     async def get_account(self) -> AccountSnapshot:
         ib = self._require()
-        values = await ib.accountSummaryAsync(self._account)
+        values = await _timed(ib.accountSummaryAsync(self._account), "account summary")
         tags = {v.tag: v for v in values if v.account in ("", self._account)}
         base = tags["NetLiquidation"].currency if "NetLiquidation" in tags else "USD"
         usd = await self._usd_rate(base)
@@ -235,13 +248,16 @@ class IBKRBroker(BrokerAdapter):
         from ib_async import Forex
 
         try:
-            bars = await self._ib.reqHistoricalDataAsync(
-                Forex(f"USD{base.upper()}"),
-                endDateTime="",
-                durationStr="2 D",
-                barSizeSetting="1 hour",
-                whatToShow="MIDPOINT",
-                useRTH=False,
+            bars = await _timed(
+                self._ib.reqHistoricalDataAsync(
+                    Forex(f"USD{base.upper()}"),
+                    endDateTime="",
+                    durationStr="2 D",
+                    barSizeSetting="1 hour",
+                    whatToShow="MIDPOINT",
+                    useRTH=False,
+                ),
+                "USD FX rate",
             )
         except Exception as exc:  # noqa: BLE001
             log.warning("ibkr.fx_fetch_failed", base=base, error=str(exc))
@@ -275,10 +291,70 @@ class IBKRBroker(BrokerAdapter):
     async def get_orders(self) -> list[BrokerOrder]:
         ib = self._require()
         trades = {}
-        for t in list(ib.trades()) + list(await ib.reqCompletedOrdersAsync(apiOnly=True)):
+        # ib.trades() is kept live by the connection (startup download plus
+        # status events); completed orders from earlier sessions are extra.
+        completed: list = []
+        now = asyncio.get_running_loop().time()
+        if now >= self._completed_retry_at:
+            try:
+                completed = list(
+                    await _timed(ib.reqCompletedOrdersAsync(apiOnly=True), "completed orders")
+                )
+            except TimeoutError as exc:
+                # Don't pay the timeout on every cycle; live trades still update.
+                self._completed_retry_at = now + _COMPLETED_RETRY_SECONDS
+                log.warning("ibkr.completed_orders_unavailable", error=str(exc))
+        for t in list(ib.trades()) + completed:
             order = _order_from_trade(t)
             trades[order.id] = order
+        # Some Gateway sessions never answer open/completed-order requests,
+        # but executions still come back: use fills to learn about orders
+        # this connection didn't see (e.g. placed before a restart).
+        for order in await self._orders_from_executions():
+            known = trades.get(order.id)
+            if known is None or (
+                known.status not in (OrderStatus.FILLED, OrderStatus.CANCELED)
+                and order.filled_qty > known.filled_qty
+            ):
+                trades[order.id] = order
         return list(trades.values())
+
+    async def _orders_from_executions(self) -> list[BrokerOrder]:
+        try:
+            fills = list(await _timed(self._ib.reqExecutionsAsync(), "executions"))
+        except TimeoutError as exc:
+            log.warning("ibkr.executions_unavailable", error=str(exc))
+            return []
+        latest: dict[str, Any] = {}
+        for f in fills:
+            ex = f.execution
+            if not ex.orderId:
+                continue
+            key = f"oid-{ex.clientId}-{ex.orderId}"
+            prev = latest.get(key)
+            if prev is None or float(ex.cumQty) >= float(prev.execution.cumQty):
+                latest[key] = f
+        out = []
+        for key, f in latest.items():
+            ex = f.execution
+            out.append(
+                BrokerOrder(
+                    id=key,
+                    # Total order size isn't in an execution; the ledger sync
+                    # downgrades to partially_filled when qty is larger.
+                    status=OrderStatus.FILLED,
+                    filled_qty=int(float(ex.cumQty)),
+                    avg_fill_price=float(ex.avgPrice) or None,
+                    raw={
+                        "symbol": to_occ(f.contract),
+                        "ib_status": "Execution",
+                        "order_id": ex.orderId,
+                        "perm_id": ex.permId,
+                        "filled_at": ex.time.isoformat() if ex.time else None,
+                    },
+                )
+            )
+        return out
 
     # ── trading ───────────────────────────────────────────────────────────
 
@@ -323,6 +399,17 @@ class IBKRBroker(BrokerAdapter):
 
                 qty = abs(float(item.position))
                 action = "SELL" if item.position > 0 else "BUY"
+                # The exit loop asks again every few seconds until the position
+                # is gone. A second order while the first is still working
+                # could fill too and flip the account short.
+                working = next(
+                    (t for t in ib.openTrades()
+                     if t.order.action == action and to_occ(t.contract) == symbol),
+                    None,
+                )
+                if working is not None:
+                    log.info("ibkr_position.close_already_working", symbol=symbol, order_id=_order_key(working))
+                    return None
                 contract = item.contract
                 if not contract.exchange:
                     contract.exchange = "SMART"
@@ -336,7 +423,9 @@ class IBKRBroker(BrokerAdapter):
 
         ib = self._require()
         if proposal.asset_class != AssetClass.OPTION:
-            [stock] = await ib.qualifyContractsAsync(Stock(proposal.symbol, "SMART", "USD"))
+            [stock] = await _timed(
+                ib.qualifyContractsAsync(Stock(proposal.symbol, "SMART", "USD")), "contract lookup"
+            )
             return _must(stock, proposal.symbol)
 
         legs = list(proposal.legs or [proposal.symbol])
@@ -348,7 +437,7 @@ class IBKRBroker(BrokerAdapter):
             options.append(
                 Option(parts.root, parts.expiry, parts.strike, parts.right, "SMART", "100", "USD")
             )
-        qualified = await ib.qualifyContractsAsync(*options)
+        qualified = await _timed(ib.qualifyContractsAsync(*options), "option contract lookup")
         for leg, c in zip(legs, qualified):
             _must(c, leg)
         if len(qualified) == 1:
@@ -417,10 +506,18 @@ def _tif(tif: TimeInForce) -> str:
 
 
 def _order_key(trade: Any) -> str:
+    """Stable id for an order across its whole life.
+
+    API orders get (clientId, orderId) the moment they're placed, while
+    IBKR's permId can arrive seconds later; keying on permId made the same
+    order show up under two ids. permId is only used for orders without an
+    API orderId (placed outside this bot).
+    """
+    oid = getattr(trade.order, "orderId", 0)
+    if oid:
+        return f"oid-{trade.order.clientId}-{oid}"
     perm = getattr(trade.order, "permId", 0) or getattr(trade.orderStatus, "permId", 0)
-    if perm:
-        return str(perm)
-    return f"oid-{trade.order.clientId}-{trade.order.orderId}"
+    return str(perm)
 
 
 def _order_from_trade(trade: Any) -> BrokerOrder:

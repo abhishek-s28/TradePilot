@@ -177,7 +177,8 @@ class YahooFinanceProvider(MarketDataProvider):
     # ── options ───────────────────────────────────────────────────────────────
 
     async def get_options_chain(
-        self, underlying: str, expiration: datetime | None = None
+        self, underlying: str, expiration: datetime | None = None,
+        *, min_dte: int | None = None, max_dte: int | None = None,
     ) -> list[OptionContract]:
         import yfinance as yf
 
