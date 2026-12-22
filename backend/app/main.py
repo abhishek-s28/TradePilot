@@ -72,6 +72,10 @@ async def _bootstrap_settings() -> None:
                 if row.auto_trading_enabled:
                     log.warning("bootstrap.live_auto_trading_disabled_on_startup")
                 row.auto_trading_enabled = False
+                # Also ends exits left running by an earlier loss halt: live
+                # mode starts with all automation off.
+                s.add(AuditLog(actor="system", action="auto_trading.disabled", target=row.id,
+                               detail={"reason": "live_startup"}))
             else:
                 row.auto_trading_enabled = bool(row.auto_trading_enabled and not row.kill_switch_active)
             log.info(

@@ -15,7 +15,7 @@ Guards:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 
@@ -23,7 +23,7 @@ from app.brokers.factory import get_broker
 from app.core.logging import get_logger
 from app.core.settings import get_settings
 from app.data.factory import get_provider
-from app.database.models import RiskSettings, SignalRow, SystemEvent
+from app.database.models import AuditLog, RiskSettings, SignalRow, SystemEvent
 from app.database.session import session_factory
 from app.market.session import MarketSession, MarketSessionInfo, classify_us_equity_session
 from app.models.domain import (
@@ -55,6 +55,41 @@ async def is_auto_trading_enabled() -> bool:
         res = await s.execute(select(RiskSettings).limit(1))
         row = res.scalar_one_or_none()
     return bool(row and row.auto_trading_enabled and not row.kill_switch_active)
+
+
+async def loss_halted_account() -> str | None:
+    """The account whose exits must keep running after the daily loss limit.
+
+    A loss halt blocks new trades, but open positions still need their stops.
+    Returns None if trading was never halted, or if someone (or a restart in
+    live mode) has switched automation off since: then exits stop as well.
+    """
+    async with session_factory()() as s:
+        halt = (await s.execute(
+            select(SystemEvent).where(SystemEvent.kind == "risk_halt_persisted")
+            .order_by(SystemEvent.created_at.desc()).limit(1)
+        )).scalar_one_or_none()
+        if halt is None:
+            return None
+        # Rows are stamped to the second; on a tie, switching off wins.
+        since = halt.created_at - timedelta(seconds=1)
+        later = (await s.execute(
+            select(AuditLog).where(AuditLog.created_at > since)
+        )).scalars().all()
+    if any(_switches_automation_off(a) for a in later):
+        return None
+    return (halt.payload or {}).get("account")
+
+
+def _switches_automation_off(entry: AuditLog) -> bool:
+    detail = entry.detail or {}
+    return (
+        entry.action == "auto_trading.disabled"
+        or (entry.action == "risk.kill_switch" and bool(detail.get("active")))
+        or (entry.action == "risk.update" and (
+            detail.get("auto_trading_enabled") is False or bool(detail.get("kill_switch_active"))
+        ))
+    )
 
 
 async def _load_live_risk_state(session_info: MarketSessionInfo) -> RiskState:

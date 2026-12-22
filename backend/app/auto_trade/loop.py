@@ -38,7 +38,7 @@ from app.models.domain import (
 from app.risk.loader import load_risk_config
 from app.risk.manager import OrderProposal, RiskManager
 from app.risk.runtime import load_runtime_risk_context
-from app.services.auto_trader import is_auto_trading_enabled
+from app.services.auto_trader import is_auto_trading_enabled, loss_halted_account
 from app.services.order_journal import record_broker_order
 from app.strategies import STRATEGY_REGISTRY
 from app.strategies.swing_dip import SWING_REGISTRY, SwingDip, in_entry_window, swing_proposals
@@ -297,10 +297,10 @@ class AutoTradeLoop:
         if preflight.cancel_pending_orders:
             await self._cancel_pending_orders(broker)
             daily_pnl = risk_account.realized_pnl_today + risk_account.unrealized_pnl_today
-            await self._persist_risk_halt(daily_pnl, "daily_loss_limit_hit")
+            await self._persist_risk_halt(daily_pnl, "daily_loss_limit_hit", broker.name)
             await self._event(
                 "risk_halt",
-                "DAILY LOSS LIMIT HIT - pending orders canceled; auto-trading disabled.",
+                "DAILY LOSS LIMIT HIT - pending orders canceled, no new trades; exits keep running.",
                 {"daily_pnl": daily_pnl, "auto_trading_enabled": False, "kill_switch_active": True},
                 "critical",
             )
@@ -575,10 +575,15 @@ class AutoTradeLoop:
     async def exit_check(self) -> dict:
         if self.settings.trading_mode != TradingMode.AUTO:
             return {"skipped": True, "reason": "trading_mode_not_auto"}
+        halted_account = None
         if not await is_auto_trading_enabled():
-            return {"skipped": True, "reason": "auto_trading_disabled_or_kill_switch"}
+            halted_account = await loss_halted_account()
+            if halted_account is None:
+                return {"skipped": True, "reason": "auto_trading_disabled_or_kill_switch"}
 
         broker = await get_broker()
+        if halted_account is not None and broker.name != halted_account:
+            return {"skipped": True, "reason": "loss_halt_on_other_account"}
         account = await broker.get_account()
         provider = await get_provider()
         positions = await broker.get_positions()
@@ -642,7 +647,7 @@ class AutoTradeLoop:
                 log.warning("auto_trade_loop.exit_check_failed", symbol=position.symbol, error=str(exc))
         return {"checked": len(positions), "closed": closed}
 
-    async def _persist_risk_halt(self, daily_pnl: float, reason: str) -> None:
+    async def _persist_risk_halt(self, daily_pnl: float, reason: str, account: str) -> None:
         async with session_factory()() as s:
             res = await s.execute(select(RiskSettings).limit(1))
             row = res.scalar_one_or_none()
@@ -654,8 +659,8 @@ class AutoTradeLoop:
             row.auto_trading_enabled = False
             s.add(SystemEvent(
                 kind="risk_halt_persisted",
-                message="Auto-trading disabled after risk halt.",
-                payload={"daily_pnl": daily_pnl, "reason": reason},
+                message="New trades blocked after risk halt; exits keep running.",
+                payload={"daily_pnl": daily_pnl, "reason": reason, "account": account},
                 severity="critical",
             ))
             await s.commit()

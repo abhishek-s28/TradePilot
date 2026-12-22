@@ -17,7 +17,7 @@ from app.core.logging import get_logger
 from app.database.models import AuditLog, RiskSettings, SystemEvent
 from app.database.session import session_factory
 from app.market.session import classify_us_equity_session
-from app.services.auto_trader import is_auto_trading_enabled
+from app.services.auto_trader import is_auto_trading_enabled, loss_halted_account
 
 log = get_logger(__name__)
 router = APIRouter(prefix="/auto-trading", tags=["auto-trading"])
@@ -53,10 +53,13 @@ async def status() -> dict:
 
     session_info = classify_us_equity_session()
     orders_by_id = await _current_orders_by_id(events)
+    active = bool(rs and rs.auto_trading_enabled and not rs.kill_switch_active)
     return {
         "auto_trading_enabled": bool(rs and rs.auto_trading_enabled),
         "kill_switch_active": bool(rs and rs.kill_switch_active),
-        "effectively_active": bool(rs and rs.auto_trading_enabled and not rs.kill_switch_active),
+        "effectively_active": active,
+        # True after a daily loss halt too: no new trades, but stops still work.
+        "exits_active": active or await loss_halted_account() is not None,
         "market_session": session_info.session.value,
         "trading_phase": session_info.phase.value,
         "recent_trades": [_event_payload(e, orders_by_id) for e in events],

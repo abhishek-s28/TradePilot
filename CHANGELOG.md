@@ -3,6 +3,16 @@
 Versions follow [Semantic Versioning](https://semver.org/). Each release is
 tagged `vX.Y.Z` on GitHub.
 
+## [0.4.1] — 2026-12-22
+
+### Fixed
+- Hitting the daily loss limit no longer switches off stop-losses and exits.
+  It blocks new trades until trading is turned back on. The kill switch,
+  disabling auto-trading and starting in live mode still stop everything.
+
+### Added
+- `/auto-trading/status` reports `exits_active`.
+
 ## [0.4.0] — 2026-12-22
 
 ### Added
