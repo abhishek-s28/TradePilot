@@ -51,7 +51,13 @@ class MarketDataProvider(ABC):
         self,
         underlying: str,
         expiration: datetime | None = None,
-    ) -> list[OptionContract]: ...
+        *,
+        min_dte: int | None = None,
+        max_dte: int | None = None,
+    ) -> list[OptionContract]:
+        """Option contracts for `underlying`: one expiration, or (when
+        `expiration` is None) the upcoming ones, optionally limited to those
+        `min_dte`..`max_dte` days out. Providers may ignore the window."""
 
     @abstractmethod
     async def get_option_quote(self, occ_symbol: str) -> OptionContract: ...

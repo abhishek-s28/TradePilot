@@ -38,7 +38,7 @@ class Settings(BaseSettings):
     live_trading_unlocked: bool = False
 
     # Data
-    data_provider: Literal["mock", "alpaca", "yahoo"] = "yahoo"
+    data_provider: Literal["mock", "alpaca", "yahoo", "ibkr", "auto"] = "yahoo"
     alpaca_api_key: SecretStr = SecretStr("")
     alpaca_api_secret: SecretStr = SecretStr("")
     alpaca_data_feed: Literal["iex", "sip"] = "iex"
@@ -49,6 +49,10 @@ class Settings(BaseSettings):
     ibkr_host: str = "127.0.0.1"
     ibkr_port: int = 7497
     ibkr_client_id: int = 1
+    # Separate API connection for market data (DATA_PROVIDER=ibkr or auto).
+    ibkr_data_client_id: int = 2
+    # DATA_PROVIDER=auto: how often to re-check whether IBKR data is real-time.
+    data_realtime_check_seconds: float = 300.0
     ibkr_account: str = ""
     # true → only ever trade an IBKR paper account (ids start with "D").
     # Live IBKR additionally needs every gate in can_trade_live.

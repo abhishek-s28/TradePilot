@@ -1190,7 +1190,7 @@ class CalendarSpread(BaseStrategy):
             return []
 
         # Far-term leg to buy (30-45 DTE, same right, similar strike)
-        chain = await market.get_options_chain(underlying)
+        chain = await market.get_options_chain(underlying, min_dte=30, max_dte=45)
         far_candidates = [
             c for c in chain
             if c.right == OptionRight.CALL
@@ -1415,6 +1415,10 @@ async def _iv_rank(market, underlying: str) -> float | None:
     if cached and now_mono - cached[0] < _IV_RANK_TTL_SECONDS:
         return cached[1]
 
+    # Chains deliberately carry no implied volatility (see the providers), so
+    # don't fetch a whole chain to find that out.
+    if not getattr(market, "supplies_implied_volatility", True):
+        return None
     try:
         chain = await market.get_options_chain(underlying)
         ivs = [c.implied_volatility for c in chain
@@ -1468,7 +1472,7 @@ async def _select_option(
     max_dte: int = 45,
     max_premium_usd: float | None = None,
 ) -> OptionContract | None:
-    chain = await market.get_options_chain(underlying)
+    chain = await market.get_options_chain(underlying, min_dte=min_dte, max_dte=max_dte)
     candidates = []
     now = datetime.now(timezone.utc)
     min_premium = _min_option_premium(max_premium_usd)

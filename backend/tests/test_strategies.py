@@ -233,7 +233,7 @@ async def test_affordable_selector_steps_down_to_budget_contract():
     expiration = datetime.now(timezone.utc) + pd.Timedelta(days=10)
 
     class Market:
-        async def get_options_chain(self, underlying: str):
+        async def get_options_chain(self, underlying: str, _expiration=None, **window):
             return [
                 OptionContract(
                     symbol=f"{underlying}260626C00100000",

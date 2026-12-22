@@ -63,7 +63,7 @@ class _Market:
     def __init__(self, chain):
         self.chain = chain
 
-    async def get_options_chain(self, underlying, expiration=None):
+    async def get_options_chain(self, underlying, expiration=None, **window):
         return self.chain
 
 

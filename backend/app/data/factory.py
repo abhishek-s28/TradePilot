@@ -18,7 +18,21 @@ async def get_provider() -> MarketDataProvider:
         return _provider
 
     s = get_settings()
-    if s.data_provider == "alpaca":
+    if s.data_provider == "auto":
+        # IBKR once the account gets real-time data; Alpaca (or Yahoo) until then.
+        from app.data.auto_switch import AutoSwitchMarketDataProvider
+        from app.data.ibkr_provider import IBKRMarketDataProvider
+
+        _provider = AutoSwitchMarketDataProvider(
+            IBKRMarketDataProvider(), _alpaca_or_yahoo(), s.data_realtime_check_seconds,
+        )
+        log.info("data_provider.selected", provider="auto")
+    elif s.data_provider == "ibkr":
+        from app.data.ibkr_provider import IBKRMarketDataProvider
+
+        _provider = IBKRMarketDataProvider()
+        log.info("data_provider.selected", provider="ibkr")
+    elif s.data_provider == "alpaca":
         try:
             from app.data.alpaca_provider import AlpacaMarketDataProvider
 
@@ -38,6 +52,18 @@ async def get_provider() -> MarketDataProvider:
 
     await _provider.connect()
     return _provider
+
+
+def _alpaca_or_yahoo() -> MarketDataProvider:
+    try:
+        from app.data.alpaca_provider import AlpacaMarketDataProvider
+
+        return AlpacaMarketDataProvider()
+    except Exception as exc:  # noqa: BLE001
+        log.error("data_provider.alpaca_failed_falling_back_to_yahoo", error=str(exc))
+        from app.data.yahoo_provider import YahooFinanceProvider
+
+        return YahooFinanceProvider()
 
 
 async def shutdown_provider() -> None:

@@ -21,6 +21,16 @@ from app.core.logging import get_logger
 from app.core.settings import get_settings
 from app.data.base import MarketDataProvider
 from app.models.domain import Bar, NewsItem, OptionContract, OptionRight, Quote
+from app.data.option_math import (  # noqa: F401 - re-exported for callers/tests
+    _DEFAULT_IV,
+    _RISK_FREE_RATE,
+    _bs_price,
+    _estimate_delta,
+    _implied_vol,
+    _norm_cdf,
+    _years_to_expiry,
+    weekly_expiries,
+)
 
 if TYPE_CHECKING:
     pass
@@ -67,6 +77,7 @@ def _alpaca_timeframe(tf_str: str):
 
 class AlpacaMarketDataProvider(MarketDataProvider):
     name = "alpaca"
+    supplies_implied_volatility = False
 
     def __init__(self) -> None:
         s = get_settings()
@@ -234,16 +245,19 @@ class AlpacaMarketDataProvider(MarketDataProvider):
         underlying: str,
         expiration: datetime | None = None,
         spot: float = 0.0,
+        *,
+        min_dte: int | None = None,
+        max_dte: int | None = None,
     ) -> list[OptionContract]:
         # Several strategies request the same chain for the same symbol within
         # one scan cycle. OptionContract is frozen, so sharing results is safe.
-        key = (underlying, expiration.date() if expiration else None, round(spot, 2))
+        key = (underlying, expiration.date() if expiration else None, round(spot, 2), min_dte, max_dte)
         cache = self.__dict__.setdefault("_chain_cache", {})
         hit = cache.get(key)
         now_mono = time.monotonic()
         if hit and now_mono - hit[0] < _CHAIN_TTL_SECONDS:
             return list(hit[1])
-        out = await self._fetch_options_chain(underlying, expiration, spot)
+        out = await self._fetch_options_chain(underlying, expiration, spot, min_dte, max_dte)
         cache[key] = (now_mono, out)
         if len(cache) > 500:
             for k, (ts, _) in list(cache.items()):
@@ -256,6 +270,8 @@ class AlpacaMarketDataProvider(MarketDataProvider):
         underlying: str,
         expiration: datetime | None,
         spot: float,
+        min_dte: int | None = None,
+        max_dte: int | None = None,
     ) -> list[OptionContract]:
         from alpaca.data.requests import OptionChainRequest
         from alpaca.trading.requests import GetOptionContractsRequest
@@ -275,7 +291,11 @@ class AlpacaMarketDataProvider(MarketDataProvider):
         if expiration:
             exp_lo = exp_hi = expiration.date()
         else:
-            exp_lo, exp_hi = now_utc.date(), now_utc.date() + timedelta(days=_CHAIN_MAX_DAYS)
+            today = now_utc.date()
+            exp_lo = today + timedelta(days=max(0, min_dte or 0))
+            exp_hi = today + timedelta(days=min(_CHAIN_MAX_DAYS, max_dte + 1 if max_dte is not None else _CHAIN_MAX_DAYS))
+            if exp_hi < exp_lo:
+                return []
 
         # Every page: Alpaca returns 100 contracts by default, lowest strikes
         # first, which used to drop most puts and every strike near the price.
@@ -460,123 +480,5 @@ def _iso(value) -> str | None:
 
 
 def _weekly_expirations_only(contracts: list) -> list:
-    """Keep each calendar week's last expiration: the regular weekly (Friday,
-    or Thursday in a holiday week), dropping the daily expirations that
-    index ETFs list, so the chain doesn't balloon to every trading day."""
-    last_in_week: dict = {}
-    for c in contracts:
-        week = c.expiration_date.isocalendar()[:2]
-        if week not in last_in_week or c.expiration_date > last_in_week[week]:
-            last_in_week[week] = c.expiration_date
-    keep = set(last_in_week.values())
+    keep = weekly_expiries(c.expiration_date for c in contracts)
     return [c for c in contracts if c.expiration_date in keep]
-
-
-def _norm_cdf(x: float) -> float:
-    """Abramowitz & Stegun approximation of the standard normal CDF."""
-    t = 1.0 / (1.0 + 0.2316419 * abs(x))
-    poly = t * (0.319381530 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))))
-    pdf  = math.exp(-0.5 * x * x) / math.sqrt(2 * math.pi)
-    result = 1.0 - pdf * poly
-    return result if x >= 0 else 1.0 - result
-
-
-def _estimate_option_price(
-    spot: float,
-    strike: float,
-    dte: int,
-    right: OptionRight,
-    iv: float = 0.35,
-    r: float = 0.05,
-) -> tuple[float, float]:
-    """Black-Scholes synthetic bid/ask for paper-trading when live quotes absent."""
-    if spot <= 0:
-        intrinsic = 0.05
-        return (round(intrinsic * 0.90, 2), round(intrinsic * 1.10 + 0.05, 2))
-    if dte <= 0:
-        intrinsic = max(0.01, (spot - strike) if right == OptionRight.CALL else (strike - spot))
-        return (round(intrinsic * 0.90, 2), round(intrinsic * 1.10, 2))
-    try:
-        T  = dte / 252.0
-        d1 = (math.log(spot / strike) + (r + 0.5 * iv * iv) * T) / (iv * math.sqrt(T))
-        d2 = d1 - iv * math.sqrt(T)
-        disc = math.exp(-r * T)
-        if right == OptionRight.CALL:
-            price = spot * _norm_cdf(d1) - strike * disc * _norm_cdf(d2)
-        else:
-            price = strike * disc * _norm_cdf(-d2) - spot * _norm_cdf(-d1)
-        price = max(0.05, round(price, 2))
-        half_spread = max(0.05, round(price * 0.04, 2))  # ~8% synthetic spread
-        return (round(price - half_spread, 2), round(price + half_spread, 2))
-    except (ValueError, ZeroDivisionError):
-        fallback = max(0.05, round(spot * 0.02, 2))
-        return (round(fallback * 0.90, 2), round(fallback * 1.10, 2))
-
-
-_RISK_FREE_RATE = 0.04
-_DEFAULT_IV = 0.35
-
-
-def _years_to_expiry(expiry: datetime, now: datetime) -> float:
-    """Calendar time to the 4pm ET close on expiration day, in years.
-
-    20:00 UTC is the close during daylight time (21:00 in winter); the
-    hour's difference barely moves delta. Floored at one hour so 0DTE
-    contracts still get a delta.
-    """
-    close = expiry.replace(hour=20, minute=0, second=0, microsecond=0)
-    return max((close - now).total_seconds(), 3600.0) / (365.0 * 86400.0)
-
-
-def _bs_price(spot: float, strike: float, T: float, right: OptionRight, iv: float,
-              r: float = _RISK_FREE_RATE) -> float:
-    sqrt_t = math.sqrt(T)
-    d1 = (math.log(spot / strike) + (r + 0.5 * iv * iv) * T) / (iv * sqrt_t)
-    d2 = d1 - iv * sqrt_t
-    disc = math.exp(-r * T)
-    if right == OptionRight.CALL:
-        return spot * _norm_cdf(d1) - strike * disc * _norm_cdf(d2)
-    return strike * disc * _norm_cdf(-d2) - spot * _norm_cdf(-d1)
-
-
-def _implied_vol(price: float, spot: float, strike: float, T: float,
-                 right: OptionRight, r: float = _RISK_FREE_RATE) -> float | None:
-    """Black-Scholes implied volatility by bisection; None if the price is
-    outside what any volatility from 1% to 500% can produce (e.g. a stale
-    quote below intrinsic value)."""
-    if price <= 0 or spot <= 0 or strike <= 0 or T <= 0:
-        return None
-    lo, hi = 0.01, 5.0
-    try:
-        if not (_bs_price(spot, strike, T, right, lo, r) <= price <= _bs_price(spot, strike, T, right, hi, r)):
-            return None
-        for _ in range(60):
-            mid = (lo + hi) / 2
-            if _bs_price(spot, strike, T, right, mid, r) < price:
-                lo = mid
-            else:
-                hi = mid
-        return (lo + hi) / 2
-    except (ValueError, ZeroDivisionError, OverflowError):
-        return None
-
-
-def _estimate_delta(
-    spot: float,
-    strike: float,
-    T: float,
-    right: OptionRight,
-    price: float = 0.0,
-    r: float = _RISK_FREE_RATE,
-) -> float | None:
-    """Black-Scholes delta, using the volatility implied by the contract's own
-    price when it has one (falls back to a flat 35%). T is in years."""
-    if spot <= 0 or strike <= 0 or T <= 0:
-        return None
-    iv = _implied_vol(price, spot, strike, T, right, r) or _DEFAULT_IV
-    try:
-        d1 = (math.log(spot / strike) + (r + 0.5 * iv * iv) * T) / (iv * math.sqrt(T))
-        delta = _norm_cdf(d1) if right == OptionRight.CALL else _norm_cdf(d1) - 1.0
-        return round(delta, 4)
-    except (ValueError, ZeroDivisionError):
-        return None
