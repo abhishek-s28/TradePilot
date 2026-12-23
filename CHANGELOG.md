@@ -3,7 +3,7 @@
 Versions follow [Semantic Versioning](https://semver.org/). Each release is
 tagged `vX.Y.Z` on GitHub.
 
-## [0.6.0] — 2026-12-22
+## [0.6.0] — 2026-12-23
 
 ### Added
 - Overnight fallers (`overnight_fallers`, IBKR paper account only): at 3:45pm
