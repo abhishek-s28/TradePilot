@@ -41,9 +41,11 @@ from app.risk.loader import load_risk_config
 from app.risk.manager import OrderProposal, RiskManager
 from app.risk.runtime import load_runtime_risk_context
 from app.services.auto_trader import is_auto_trading_enabled, loss_halted_account
+from app.services.offline_alert import OfflineAlert
 from app.services.order_journal import record_broker_order
 from app.strategies import STRATEGY_REGISTRY
 from app.strategies import overnight_fallers as fallers
+from app.strategies import index_hold
 from app.strategies.swing_dip import SWING_REGISTRY, in_entry_window, is_small, swing_proposals
 from app.strategies.alpaca_auto import BaseStrategy
 from app.utils.indicators import atr, ema
@@ -51,7 +53,9 @@ from app.utils.indicators import atr, ema
 # Fallback exit policy for positions whose opening order can't be matched to a
 # strategy in OrderRow (e.g. pre-existing/manually-opened positions).
 _DEFAULT_EXIT_STRATEGY = BaseStrategy("default_exit")
-_OVERNIGHT_REGISTRY = {**SWING_REGISTRY, fallers.NAME: fallers.OvernightFallers()}
+_OVERNIGHT_REGISTRY = {
+    **SWING_REGISTRY, fallers.NAME: fallers.OvernightFallers(), index_hold.NAME: index_hold.IndexHold(),
+}
 _NY = ZoneInfo("America/New_York")
 _EOD_FLATTEN_MINUTES = 10             # before the close, which is 1pm on half days
 _EOD_NO_NEW_ENTRIES_MINUTES = 15
@@ -202,6 +206,7 @@ class AutoTradeLoop:
         self._exit_task: asyncio.Task | None = None
         self._stopping = asyncio.Event()
         self._screen = fallers.AlpacaScreen()
+        self._offline_alert = OfflineAlert()
 
     async def start(self) -> None:
         if self._scan_task and not self._scan_task.done():
@@ -331,6 +336,7 @@ class AutoTradeLoop:
             # One position is the whole account, so percent-of-equity caps don't
             # apply. The dollar limits still do.
             config = replace(config, max_trade_pct_equity=1.0, max_total_exposure_pct_equity=1.0)
+        hold_index = small and self.settings.small_account_strategy == "index"
 
         disabled = {
             n.strip() for n in self.settings.auto_trade_disabled_strategies.split(",") if n.strip()
@@ -346,14 +352,16 @@ class AutoTradeLoop:
         if swing_time:
             try:
                 broker = await self._swing_entries(
-                    broker, provider, risk_account, positions, state, config, disabled
+                    broker, provider, risk_account, positions, state, config, disabled,
+                    find=index_hold.index_proposals if hold_index else swing_proposals,
                 )
             except Exception as exc:  # noqa: BLE001 - option scans still run
                 log.error("auto_trade_loop.swing_failed", error=str(exc))
         if options_closed:
             return {"skipped": True, "reason": "eod_no_new_entries"}
         if small:
-            log.info("auto_trade_loop.small_account", equity=round(equity, 2), trades="one ETF dip at a time")
+            log.info("auto_trade_loop.small_account", equity=round(equity, 2),
+                     trades="S&P 500 fund, bought once" if hold_index else "one ETF dip at a time")
             return {"skipped": True, "reason": "small_account"}
 
         # ── Regime detection — scale caps dynamically ─────────────────────────
@@ -591,11 +599,12 @@ class AutoTradeLoop:
             state.pending_symbols.add(proposal.underlying)
         return broker
 
-    async def _swing_entries(self, broker, provider, account, positions, state, config, disabled):
+    async def _swing_entries(self, broker, provider, account, positions, state, config, disabled,
+                             find=swing_proposals):
         """Share orders near the close. A symbol sold or ordered earlier today is left alone."""
         blocked = state.pending_symbols | await self._symbols_traded_today()
         room = config.max_open_positions - len(positions)
-        for proposal in await swing_proposals(
+        for proposal in await find(
             provider, account, positions, config, disabled=disabled, blocked=blocked,
             auctions=getattr(broker, "supports_auctions", False),
         ):
@@ -866,10 +875,13 @@ class AutoTradeLoop:
     async def _reconnect_with_backoff(self) -> BrokerAdapter:
         for delay in (1, 2, 4):
             try:
-                return await reset_broker()
+                broker = await reset_broker()
+                self._offline_alert.online()
+                return broker
             except Exception as exc:  # noqa: BLE001
                 log.warning("auto_trade_loop.reconnect_failed", delay=delay, error=str(exc))
                 await asyncio.sleep(delay)
+        await self._offline_alert.offline()
         return await get_broker()
 
     def _session_enabled(self, session: MarketSession) -> bool:

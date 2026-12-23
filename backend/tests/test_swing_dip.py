@@ -304,7 +304,7 @@ async def test_options_stop_before_the_close_and_only_use_the_allowed_stocks(mon
     async def value(x):
         return x
 
-    async def swing(broker, *a):
+    async def swing(broker, *a, **k):
         swings.append(Clock.at)
         return broker
 
@@ -316,7 +316,7 @@ async def test_options_stop_before_the_close_and_only_use_the_allowed_stocks(mon
     context = SimpleNamespace(broker_account=account, positions=[], risk_account=account, state=state)
     settings = bot.settings.model_copy(update={
         "trading_mode": loop_module.TradingMode.AUTO, "swing_strategies_enabled": True,
-        "auto_trade_option_symbols": "SPY, nvda"})
+        "auto_trade_option_symbols": "SPY, nvda", "trading_budget_usd": 0.0})
     monkeypatch.setattr(bot, "settings", settings)
     monkeypatch.setattr(bot, "_swing_entries", swing)
     monkeypatch.setattr(loop_module, "datetime", Clock)
@@ -344,8 +344,9 @@ async def test_options_stop_before_the_close_and_only_use_the_allowed_stocks(mon
     monkeypatch.setattr(bot, "settings", settings.model_copy(update={"trading_budget_usd": 500.0}))
     seen = []
 
-    async def small_swing(broker, provider, account, positions, state, config, disabled):
-        seen.append((account.equity, account.buying_power, config.max_trade_pct_equity, config.max_trade_loss_usd))
+    async def small_swing(broker, provider, account, positions, state, config, disabled, find):
+        seen.append((account.equity, account.buying_power, config.max_trade_pct_equity, config.max_trade_loss_usd,
+                     find.__name__))
         return broker
 
     monkeypatch.setattr(bot, "_swing_entries", small_swing)
@@ -353,4 +354,9 @@ async def test_options_stop_before_the_close_and_only_use_the_allowed_stocks(mon
     await bot.scan_and_trade()
     Clock.at = MORNING
     assert (await bot.scan_and_trade())["reason"] == "small_account"
-    assert scanned == [] and seen == [(500.0, 500.0, 1.0, 500.0)]  # no options, $500 at most
+    assert scanned == [] and seen == [(500.0, 500.0, 1.0, 500.0, "index_proposals")]  # no options
+
+    monkeypatch.setattr(bot, "settings", bot.settings.model_copy(update={"small_account_strategy": "dips"}))
+    Clock.at = CLOSING
+    await bot.scan_and_trade()
+    assert seen[-1][-1] == "swing_proposals"

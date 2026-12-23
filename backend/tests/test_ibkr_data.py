@@ -145,6 +145,24 @@ async def test_chain_uses_window_weeklies_and_nearest_strikes():
     assert atm_call.delta == pytest.approx(0.5) and atm_call.bid == 2.0 and atm_call.open_interest == 300
 
 
+def test_weekly_expiries_around_holidays_and_midweek_ranges():
+    from app.data.option_math import weekly_expiries
+
+    thu, fri = date(2027, 1, 14), date(2027, 1, 15)
+    assert weekly_expiries([date(2027, 1, 8), thu]) == {date(2027, 1, 8)}      # the range ends before Friday
+    assert weekly_expiries([thu, fri]) == {fri}
+    assert weekly_expiries([date(2026, 12, 30), date(2026, 12, 31)]) == {date(2026, 12, 31)}   # Friday is a holiday
+    assert weekly_expiries([date(2027, 1, 13)]) == {date(2027, 1, 13)}         # same-day options
+
+
+async def test_chain_for_one_day_keeps_a_daily_expiry():
+    today = date.today()
+    ib = FakeIB(spot=100.0, expiries=sorted({today, *_weekly()}))
+    chain = await IBKRMarketDataProvider(ib=ib).get_options_chain("AAPL", min_dte=0, max_dte=0)
+    assert {c.expiration.date() for c in chain} <= {today}
+    assert chain or ibp.datetime.now(timezone.utc).date() != today
+
+
 async def test_chain_is_cached_per_expiry():
     ib = FakeIB(spot=100.0, expiries=_weekly())
     p = IBKRMarketDataProvider(ib=ib)

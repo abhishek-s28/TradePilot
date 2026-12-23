@@ -22,9 +22,15 @@ tagged `vX.Y.Z` on GitHub.
     `OVERNIGHT_FALLERS_ENABLED=false`.
 - `TRADING_BUDGET_USD`: trade as if the account held only that much (0, the
   default, uses all of it). Under $10,000, set this way or by the real balance,
-  the bot holds one ETF dip at a time and trades nothing else. This limits the
-  damage and is not an edge: in the test a $500 cash account about broke even at
-  $0.35 an order and lost money at $1.
+  the bot runs only the small-account strategy below. Before, a $500 account
+  would not have traded at all.
+- Small accounts buy an S&P 500 fund (SPYM) once and keep it. With $500 at $1 an
+  order, the median year from 2006 to 2025 made $67 and 17% of years lost money;
+  trading ETF dips lost $29 and 70% lost money. This is the market's return, not
+  an edge: there is no stop-loss, and the worst fall in the test was 51%.
+  `SMALL_ACCOUNT_STRATEGY=dips` trades one ETF dip at a time instead.
+- A Mac notification after five minutes without a broker connection, from 8am ET
+  to the close on trading days, repeated hourly.
 - IBKR market-on-close orders, and `close_position(at_open=True)` for selling in
   the opening auction.
 
@@ -32,6 +38,7 @@ tagged `vX.Y.Z` on GitHub.
 - Option buys that don't fill are canceled after ten minutes, and all of them 15
   minutes before the close. One from midday on 22 December filled after the
   close, four hours later, and was sold at a loss.
+- Option chains no longer include a daily expiry when the date range ends midweek.
 
 ### Changed
 - 18 of the day's orders are kept back for share trades near the close (was 8).
@@ -48,6 +55,8 @@ tagged `vX.Y.Z` on GitHub.
 - The faller rule on exchange-traded funds (t=1.6), calendar effects, and 19 more
   ETFs for the dip strategy. The dip rules did make money on those 19 as well, in
   2006-18 and 2019-26, but adding them earned no more at the same limits.
+- For small accounts: a 200-day trend filter, 12-month momentum, sector rotation,
+  and a 2x S&P 500 fund with a trend filter. None reliably beat holding the fund.
 
 ## [0.5.0] — 2026-12-22
 
