@@ -28,6 +28,7 @@ class BrokerOrder:
 class BrokerAdapter(ABC):
     name: str = "abstract"
     supports_live: bool = False
+    supports_auctions: bool = False         # market-on-close orders, close_position(at_open=True)
 
     @abstractmethod
     async def connect(self) -> None: ...

@@ -8,7 +8,7 @@ import pytest
 from app.auto_trade import loop as loop_module
 from app.brokers.base import BrokerOrder
 from app.models.domain import AssetClass, Bar, OrderStatus, Position, Quote
-from app.risk.manager import RiskConfig
+from app.risk.manager import AccountSnapshot, RiskConfig
 from app.strategies import swing_dip as sd
 
 NY = sd.NY
@@ -125,6 +125,18 @@ async def test_only_trades_near_the_close_and_skips_blocked_wide_or_broken_data(
     assert await ask(_Market({"SPY": glitch})) == []
 
 
+async def test_buys_in_the_closing_auction_while_it_takes_orders():
+    async def order(minute, **kw):
+        market = _Market({"SPY": _daily(0.05)})
+        [o] = await sd.swing_proposals(market, ACCOUNT, [], LIMITS, now=CLOSING.replace(minute=minute), **kw)
+        return o
+
+    auction, late, unsupported = await order(46, auctions=True), await order(52, auctions=True), await order(46)
+    assert (auction.order_type, auction.limit_price) == (sd.OrderType.MARKET_ON_CLOSE, None)
+    assert auction.est_cost_usd == late.est_cost_usd and auction.max_risk_usd <= 500
+    assert late.order_type is None and late.limit_price and unsupported.limit_price == late.limit_price
+
+
 async def test_daily_bars_are_fetched_once_a_day():
     market = _Market({})
     for _ in range(3):
@@ -226,6 +238,50 @@ async def test_symbols_traded_today_reads_orders_and_exits(db):
     assert "XLU" in await loop_module.AutoTradeLoop()._symbols_traded_today()
 
 
+async def test_small_account_holds_one_dip_with_all_its_money():
+    market = _Market({s: _daily(0.05) for s in sd.UNIVERSE})
+    small = SimpleNamespace(equity=500.0, buying_power=500.0)
+    [order] = await sd.swing_proposals(market, small, [], LIMITS, now=CLOSING)
+    assert order.qty == 3 and 370 < order.est_cost_usd <= 490     # three whole shares at $126
+    assert order.max_risk_usd <= 40
+    held = [_position("SPY", qty=4)]
+    assert await sd.swing_proposals(market, small, held, LIMITS, now=CLOSING) == []
+    assert sd.position_budget(9_999, 500.0) == 6250.0             # the dollar limit still applies
+    assert not sd.is_small(10_000)
+
+
+async def test_stale_option_buys_are_canceled_but_new_ones_and_shares_are_kept(db):
+    from app.database.models import OrderRow
+    from app.database.session import session_factory
+
+    now = CLOSING.astimezone(timezone.utc)
+    canceled = []
+
+    class Broker:
+        name = "ibkr_paper"
+
+        async def cancel_order(self, order_id):
+            canceled.append(order_id)
+            return True
+
+    def row(oid, minutes, **kw):
+        values = {"account": "ibkr_paper", "symbol": "NVDA270129C00200000", "asset_class": "option", "side": "buy",
+                  "status": "submitted"} | kw
+        return OrderRow(qty=1, order_type="limit", broker_order_id=oid, created_at=now - timedelta(minutes=minutes),
+                        **values)
+
+    async with session_factory()() as s:
+        s.add_all([row("old", 11), row("new", 2), row("filled", 30, status="filled"), row("sell", 30, side="sell"),
+                   row("shares", 30, asset_class="stock"), row("other", 30, account="alpaca_paper")])
+        await s.commit()
+    bot = loop_module.AutoTradeLoop()
+    await bot._cancel_stale_option_entries(Broker(), CLOSING, all_of_them=False)
+    assert canceled == ["old"]
+    canceled.clear()
+    await bot._cancel_stale_option_entries(Broker(), CLOSING, all_of_them=True)
+    assert sorted(canceled) == ["new", "old"]
+
+
 async def test_options_stop_before_the_close_and_only_use_the_allowed_stocks(monkeypatch):
     from app.market.session import classify_us_equity_session
 
@@ -248,20 +304,19 @@ async def test_options_stop_before_the_close_and_only_use_the_allowed_stocks(mon
     async def value(x):
         return x
 
-    async def swing(broker, *a):
+    async def swing(broker, *a, **k):
         swings.append(Clock.at)
         return broker
 
     bot = loop_module.AutoTradeLoop()
-    account = SimpleNamespace(equity=700_000.0, buying_power=700_000.0, cash=700_000.0,
-                              realized_pnl_today=0.0, unrealized_pnl_today=0.0)
+    account = AccountSnapshot(cash=700_000.0, equity=700_000.0, buying_power=700_000.0)
     state = SimpleNamespace(pending_symbols=set(), committed_cost_usd=0.0, trades_today=0, daily_realized_pnl=0.0,
                             daily_unrealized_pnl=0.0, consecutive_losses=0, last_loss_at=None,
                             halted_until_next_session=False, market_session="regular")
     context = SimpleNamespace(broker_account=account, positions=[], risk_account=account, state=state)
     settings = bot.settings.model_copy(update={
         "trading_mode": loop_module.TradingMode.AUTO, "swing_strategies_enabled": True,
-        "auto_trade_option_symbols": "SPY, nvda"})
+        "auto_trade_option_symbols": "SPY, nvda", "trading_budget_usd": 0.0})
     monkeypatch.setattr(bot, "settings", settings)
     monkeypatch.setattr(bot, "_swing_entries", swing)
     monkeypatch.setattr(loop_module, "datetime", Clock)
@@ -285,3 +340,23 @@ async def test_options_stop_before_the_close_and_only_use_the_allowed_stocks(mon
     Clock.at = CLOSING.replace(minute=58)
     await bot.scan_and_trade()
     assert len(swings) == 2
+
+    monkeypatch.setattr(bot, "settings", settings.model_copy(update={"trading_budget_usd": 500.0}))
+    seen = []
+
+    async def small_swing(broker, provider, account, positions, state, config, disabled, find):
+        seen.append((account.equity, account.buying_power, config.max_trade_pct_equity, config.max_trade_loss_usd,
+                     find.__name__))
+        return broker
+
+    monkeypatch.setattr(bot, "_swing_entries", small_swing)
+    Clock.at = CLOSING
+    await bot.scan_and_trade()
+    Clock.at = MORNING
+    assert (await bot.scan_and_trade())["reason"] == "small_account"
+    assert scanned == [] and seen == [(500.0, 500.0, 1.0, 500.0, "index_proposals")]  # no options
+
+    monkeypatch.setattr(bot, "settings", bot.settings.model_copy(update={"small_account_strategy": "dips"}))
+    Clock.at = CLOSING
+    await bot.scan_and_trade()
+    assert seen[-1][-1] == "swing_proposals"

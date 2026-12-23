@@ -3,8 +3,9 @@ implied volatility and delta, and weekly-expiration filtering."""
 from __future__ import annotations
 
 import math
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
+from app.market.session import is_us_equity_trading_day
 from app.models.domain import OptionRight
 
 
@@ -89,10 +90,19 @@ def _estimate_delta(
 def weekly_expiries(dates) -> set[date]:
     """Each calendar week's last expiration: the regular weekly (Friday, or
     Thursday in a holiday week), dropping the daily expirations that index
-    ETFs list, so a chain doesn't balloon to every trading day."""
+    ETFs list, so a chain doesn't balloon to every trading day.
+
+    A range that ends midweek has no weekly in its last week, so a date only
+    counts when no trading day follows it that week. If none qualifies, as in a
+    same-day range, each week's last date is kept."""
     last_in_week: dict = {}
     for d in dates:
         week = d.isocalendar()[:2]
         if week not in last_in_week or d > last_in_week[week]:
             last_in_week[week] = d
-    return set(last_in_week.values())
+    last = set(last_in_week.values())
+    return {d for d in last if not _trades_later_that_week(d)} or last
+
+
+def _trades_later_that_week(d: date) -> bool:
+    return any(is_us_equity_trading_day(d + timedelta(days=i)) for i in range(1, 7 - d.weekday()))

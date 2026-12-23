@@ -18,6 +18,7 @@ class OrderType(str, Enum):
     LIMIT = "limit"
     STOP = "stop"
     STOP_LIMIT = "stop_limit"
+    MARKET_ON_CLOSE = "market_on_close"
 
 
 class TimeInForce(str, Enum):

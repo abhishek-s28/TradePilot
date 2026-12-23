@@ -63,6 +63,7 @@ class OrderProposal:
     option_premium_per_contract: float | None = None
     reason: str = ""
     extended_hours: bool = False
+    order_type: OrderType | None = None     # None: limit if there is a limit price, else market
 
 
 @dataclass

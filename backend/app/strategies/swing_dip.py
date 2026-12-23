@@ -23,8 +23,13 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 from app.core.logging import get_logger
-from app.market.session import is_us_equity_trading_day, minutes_to_close, regular_close_time
-from app.models.domain import AssetClass, Side
+from app.market.session import (
+    closing_auction_open,
+    is_us_equity_trading_day,
+    minutes_to_close,
+    regular_close_time,
+)
+from app.models.domain import AssetClass, OrderType, Side
 from app.risk.manager import OrderProposal
 from app.strategies.alpaca_auto import BaseStrategy
 
@@ -35,6 +40,12 @@ UNIVERSE = ("SPY", "QQQ", "IWM", "DIA", "XLK", "XLF", "XLE", "XLV", "XLI", "XLP"
 ENTRY_WINDOW = (15, 3)                          # minutes before the close; option scans have stopped by then
 STOP_LOSS_PCT = 0.08
 POSITION_PCT = 0.05                             # of equity, before the dollar limits below
+# Below this, commissions of $0.35 to $1 an order eat several small positions, so
+# the whole account goes into one ETF at a time. That limits the damage; it is not
+# an edge. In the test, a $500 cash account (sale money usable the next day) about
+# broke even over a year at $0.35 an order and lost $47 in the median year at $1.
+SMALL_ACCOUNT_USD = 10_000
+_SMALL_ACCOUNT_POSITION_PCT = 0.98              # leaves something for the commission
 _BAD_DAY_PCT = 0.03                             # a bad day for the whole basket; caps total size
 _MAX_SPREAD_PCT = 0.002
 _MIN_BARS = 210
@@ -103,6 +114,8 @@ def signals(daily: pd.DataFrame, name: str) -> tuple[pd.Series, pd.Series]:
 
 class SwingDip(BaseStrategy):
     """One rule. Its position ignores the end-of-day exit and is sold by `exit_reason`."""
+
+    holds_overnight = True
 
     def __init__(self, name: str) -> None:
         self.name = name
@@ -193,9 +206,14 @@ def in_entry_window(now: datetime) -> bool:
     return open_day and ENTRY_WINDOW[1] <= minutes_to_close(now) <= ENTRY_WINDOW[0]
 
 
+def is_small(equity: float) -> bool:
+    return equity < SMALL_ACCOUNT_USD
+
+
 def position_budget(equity: float, max_trade_loss: float) -> float:
     """Dollars per position: 5% of equity, but a stop-out may not exceed the per-trade loss limit."""
-    return min(equity * POSITION_PCT, max_trade_loss / STOP_LOSS_PCT)
+    share = _SMALL_ACCOUNT_POSITION_PCT if is_small(equity) else POSITION_PCT
+    return min(equity * share, max_trade_loss / STOP_LOSS_PCT)
 
 
 def total_budget(equity: float, max_daily_loss: float) -> float:
@@ -204,8 +222,12 @@ def total_budget(equity: float, max_daily_loss: float) -> float:
 
 
 async def swing_proposals(market, account, positions, config, *, disabled: set[str] = frozenset(),
-                          blocked: set[str] = frozenset(), now: datetime | None = None) -> list[OrderProposal]:
-    """Share orders for today's close, deepest dips first, within the size limits."""
+                          blocked: set[str] = frozenset(), auctions: bool = False,
+                          now: datetime | None = None) -> list[OrderProposal]:
+    """Share orders for today's close, deepest dips first, within the size limits.
+
+    With `auctions` they fill in the closing auction, at the price the test used.
+    Once that stops taking orders, or without it, they are limit orders."""
     now = now or datetime.now(timezone.utc)
     names = [n for n in RULES if n not in disabled]
     if not names or not in_entry_window(now):
@@ -215,6 +237,8 @@ async def swing_proposals(market, account, positions, config, *, disabled: set[s
                if p.asset_class == AssetClass.STOCK and p.symbol in UNIVERSE)
     room = total_budget(account.equity, config.max_daily_loss_usd) - used
     each = position_budget(account.equity, config.max_trade_loss_usd)
+    if is_small(account.equity):
+        room = each - used                          # one position at a time
     found = []
     wanted = [s for s in UNIVERSE if s not in held and s not in blocked]
     quotes = await market.get_quotes(wanted) if wanted and room >= each / 2 else {}
@@ -228,6 +252,7 @@ async def swing_proposals(market, account, positions, config, *, disabled: set[s
         name = next((n for n in names if signals(daily, n)[0].iloc[-1]), None)
         if name:
             found.append((float(_ibs(daily).iloc[-1]), symbol, name, quote))
+    at_close = auctions and closing_auction_open(now)
     out: list[OrderProposal] = []
     for ibs, symbol, name, quote in sorted(found, key=lambda f: f[:2]):
         limit = round(quote.ask * 1.0005, 2)
@@ -238,7 +263,8 @@ async def swing_proposals(market, account, positions, config, *, disabled: set[s
         room -= cost
         out.append(OrderProposal(
             strategy_name=name, legs=[], symbol=symbol, underlying=symbol, asset_class=AssetClass.STOCK,
-            side=Side.BUY, qty=qty, limit_price=limit, est_cost_usd=cost,
+            side=Side.BUY, qty=qty, est_cost_usd=cost,
+            limit_price=None if at_close else limit, order_type=OrderType.MARKET_ON_CLOSE if at_close else None,
             max_risk_usd=round(cost * STOP_LOSS_PCT, 2), confidence=_CONFIDENCE, reason=f"{name}_entry",
             signal_values={"ibs": round(ibs, 3), "quote_bid": quote.bid, "quote_ask": quote.ask},
         ))
