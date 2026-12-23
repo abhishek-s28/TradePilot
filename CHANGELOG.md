@@ -3,6 +3,13 @@
 Versions follow [Semantic Versioning](https://semver.org/). Each release is
 tagged `vX.Y.Z` on GitHub.
 
+## [Unreleased]
+
+### Fixed
+- Alpaca requests now have a time limit (20 seconds, 60 for orders). A connection
+  that died while the Mac slept left the scan loop waiting on 23 December until
+  the bot was restarted.
+
 ## [0.6.0] — 2026-12-23
 
 ### Added
