@@ -97,6 +97,8 @@ class RiskConfig:
     # from settings for the auto-trade path.
     max_trade_pct_equity: float | None = None
     max_total_exposure_pct_equity: float | None = None
+    # Lower loss limit for option trades; None uses max_trade_loss_usd.
+    max_option_loss_usd: float | None = None
     # Shares that may be sold short. Empty everywhere except the intraday paper trial.
     short_symbols: frozenset[str] = frozenset()
 
@@ -176,10 +178,11 @@ class RiskManager:
                 f"confidence_below_floor:{proposal.confidence:.2f}<{confidence_floor:.2f}"
             )
 
-        if proposal.max_risk_usd > config.max_trade_loss_usd:
-            reasons.append(
-                f"max_trade_risk_exceeded:{proposal.max_risk_usd:.2f}>{config.max_trade_loss_usd:.2f}"
-            )
+        trade_limit = config.max_trade_loss_usd
+        if proposal.asset_class == AssetClass.OPTION and config.max_option_loss_usd is not None:
+            trade_limit = min(trade_limit, config.max_option_loss_usd)
+        if proposal.max_risk_usd > trade_limit:
+            reasons.append(f"max_trade_risk_exceeded:{proposal.max_risk_usd:.2f}>{trade_limit:.2f}")
 
         if not is_closing and len(positions) >= config.max_open_positions:
             reasons.append("max_open_positions_hit")

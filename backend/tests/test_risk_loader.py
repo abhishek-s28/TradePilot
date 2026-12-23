@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+import pytest
+
 from app.database.models import RiskSettings
 from app.database.session import session_factory
 from app.core.settings import TradingMode
@@ -181,3 +183,45 @@ async def test_multiple_positions_per_underlying_can_be_enabled(db, monkeypatch)
     monkeypatch.setattr(get_settings(), "risk_allow_multiple_option_positions_per_underlying", True)
     cfg = await load_risk_config()
     assert cfg.allow_multiple_option_positions_per_underlying is True
+
+
+@pytest.fixture(autouse=True)
+def _plain_limits(monkeypatch):
+    """Tests see the plain limits whatever the local .env says."""
+    from app.core.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "paper_limit_multiple", 1.0)
+
+
+async def test_paper_multiple_raises_share_limits_but_never_options_or_real_money(db, monkeypatch):
+    from app.core.settings import get_settings
+    from app.models.domain import AssetClass
+    from app.risk.manager import AccountSnapshot, OrderProposal, RiskManager, RiskState
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "live_trading_enabled", False)
+    async with session_factory()() as s:
+        s.add(RiskSettings(max_daily_loss_usd=1500, max_trade_loss_usd=500, max_option_premium_usd=500))
+        await s.commit()
+    monkeypatch.setattr(settings, "paper_limit_multiple", 4.0)
+    cfg = await load_risk_config(equity=700_000)
+    assert (cfg.max_trade_loss_usd, cfg.max_daily_loss_usd) == (2000.0, 6000.0)
+    assert (cfg.max_option_loss_usd, cfg.max_option_premium_usd) == (500.0, 500.0)
+
+    account = AccountSnapshot(cash=700_000, equity=700_000, buying_power=700_000)
+
+    def reasons(asset_class, risk):
+        order = OrderProposal(strategy_name="x", legs=[], symbol="XLK", asset_class=asset_class, max_risk_usd=risk,
+                              est_cost_usd=400.0, signal_values={}, confidence=0.95)
+        return RiskManager().evaluate_order(order, account, [], RiskState(market_session="regular"), cfg).reasons
+
+    assert reasons(AssetClass.STOCK, 1900.0) == []
+    assert any(r.startswith("max_trade_risk") for r in reasons(AssetClass.OPTION, 600.0))
+    assert any(r.startswith("max_trade_risk") for r in reasons(AssetClass.STOCK, 2100.0))
+
+    for name, value in (("broker", "ibkr"), ("ibkr_trading_paper", False), ("live_trading_enabled", True),
+                        ("live_trading_unlocked", True), ("trading_mode", TradingMode.AUTO)):
+        monkeypatch.setattr(settings, name, value)
+    assert settings.can_trade_live
+    real = await load_risk_config(equity=700_000)
+    assert (real.max_trade_loss_usd, real.max_daily_loss_usd) == (500.0, 1500.0)

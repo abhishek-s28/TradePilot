@@ -6,6 +6,8 @@ bridges the two so the kill switch and edited limits actually take effect.
 """
 from __future__ import annotations
 
+from dataclasses import replace
+
 from sqlalchemy import select
 
 from app.core.settings import get_settings
@@ -65,7 +67,7 @@ async def load_risk_config(equity: float | None = None) -> RiskConfig:
         res = await session.execute(select(RiskSettings).limit(1))
         row = res.scalar_one_or_none()
     if row is None:
-        return _apply_non_live_safety_caps(cfg, s, equity)
+        return _scale_paper_limits(_apply_non_live_safety_caps(cfg, s, equity), s)
     persisted = RiskConfig(
         max_daily_loss_usd=row.max_daily_loss_usd,
         max_trade_loss_usd=row.max_trade_loss_usd,
@@ -97,7 +99,21 @@ async def load_risk_config(equity: float | None = None) -> RiskConfig:
         max_trade_pct_equity=cfg.max_trade_pct_equity,
         max_total_exposure_pct_equity=cfg.max_total_exposure_pct_equity,
     )
-    return _apply_non_live_safety_caps(persisted, s, equity)
+    return _scale_paper_limits(_apply_non_live_safety_caps(persisted, s, equity), s)
+
+
+def _scale_paper_limits(cfg: RiskConfig, settings) -> RiskConfig:
+    """Bigger share trades on paper only. Applied last, on top of the capped limits."""
+    if settings.can_trade_live or settings.paper_limit_multiple == 1:
+        return cfg
+    by = settings.paper_limit_multiple
+    return replace(
+        cfg,
+        max_trade_loss_usd=cfg.max_trade_loss_usd * by,
+        max_daily_loss_usd=cfg.max_daily_loss_usd * by,
+        max_weekly_loss_usd=cfg.max_weekly_loss_usd * by,
+        max_option_loss_usd=cfg.max_trade_loss_usd,
+    )
 
 
 def _apply_non_live_safety_caps(cfg: RiskConfig, settings, equity: float | None = None) -> RiskConfig:

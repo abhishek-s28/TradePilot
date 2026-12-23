@@ -19,6 +19,11 @@ tagged `vX.Y.Z` on GitHub.
   - The paper account fills at prices up to 15 minutes old, which flatters this
     rule. Each closed trade records `live_pnl_usd`, its result at live prices.
   - Turn it off with `INTRADAY_TREND_ENABLED=false`.
+- `PAPER_LIMIT_MULTIPLE` multiplies the trade and daily loss limits for share
+  trades on a paper account. Options keep the plain trade limit, and a real-money
+  account ignores it. In the 2016-2026 test the ETF dips and overnight fallers
+  made $46 a day at 1x and $202 at 4x, where the 1-in-100 day was -$6,088 and the
+  worst -$32,663.
 - The risk checks still refuse to sell shares short, except IVV and QQQM for this
   trial.
 

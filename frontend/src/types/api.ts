@@ -69,6 +69,7 @@ export interface OptionResult {
 export interface RiskSettings {
   max_daily_loss_usd: number;
   max_trade_loss_usd: number;
+  paper_limit_multiple?: number;
   max_open_positions: number;
   max_trades_per_day: number;
   max_option_premium_usd: number;

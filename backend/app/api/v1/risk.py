@@ -53,6 +53,7 @@ async def get_settings_endpoint() -> dict:
         "allowed_tickers": r.allowed_tickers or [],
         "kill_switch_active": r.kill_switch_active,
         "auto_trading_enabled": r.auto_trading_enabled,
+        "paper_limit_multiple": 1.0 if get_settings().can_trade_live else get_settings().paper_limit_multiple,
     }
 
 

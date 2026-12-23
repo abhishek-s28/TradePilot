@@ -7,6 +7,10 @@ import { formatUSD } from "@/lib/utils";
 import type { RiskSettings } from "@/types/api";
 import { AlertTriangle, Loader2, Save, ShieldAlert, ShieldCheck } from "lucide-react";
 
+function onPaper(limit: number, multiple = 1, what = "") {
+  return multiple === 1 ? "" : `, raised ${multiple}x to ${formatUSD(limit * multiple)}${what} on this paper account`;
+}
+
 export default function RiskPage() {
   const qc = useQueryClient();
   const settings = useQuery({
@@ -97,13 +101,13 @@ export default function RiskPage() {
             label="Max daily loss ($)"
             value={merged.max_daily_loss_usd ?? 0}
             onChange={(v) => set("max_daily_loss_usd", v)}
-            help={`Currently ${formatUSD(current.max_daily_loss_usd)}`}
+            help={`Currently ${formatUSD(current.max_daily_loss_usd)}${onPaper(current.max_daily_loss_usd, current.paper_limit_multiple)}`}
           />
           <NumField
             label="Max per-trade loss ($)"
             value={merged.max_trade_loss_usd ?? 0}
             onChange={(v) => set("max_trade_loss_usd", v)}
-            help={`Currently ${formatUSD(current.max_trade_loss_usd)}`}
+            help={`Currently ${formatUSD(current.max_trade_loss_usd)}${onPaper(current.max_trade_loss_usd, current.paper_limit_multiple, " for shares")}`}
           />
           <NumField
             label="Max open positions"

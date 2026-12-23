@@ -69,6 +69,9 @@ class Settings(BaseSettings):
     # Position sizing as a share of account equity. One new trade may cost at
     # most RISK_MAX_TRADE_PCT_EQUITY; open positions plus orders committed this
     # cycle may total at most RISK_MAX_TOTAL_EXPOSURE_PCT_EQUITY.
+    # Multiplies the trade and daily loss limits for share trades on paper.
+    # Options keep the plain trade limit, and a real-money account ignores this.
+    paper_limit_multiple: float = Field(default=1.0, ge=0.1, le=10.0)
     risk_max_trade_pct_equity: float = 0.15
     risk_max_total_exposure_pct_equity: float = 0.50
     # Entry orders need a real two-sided option quote no wider than this share
