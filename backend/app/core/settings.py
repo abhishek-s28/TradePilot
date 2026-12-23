@@ -91,6 +91,9 @@ class Settings(BaseSettings):
     # Buy the day's biggest falling stocks at the close and sell them at the next
     # open (app/strategies/overnight_fallers.py). IBKR paper account only.
     overnight_fallers_enabled: bool = True
+    # Day trade the S&P 500 and Nasdaq 100 when they leave their normal range
+    # (app/strategies/intraday_trend.py). A trial, IBKR paper account only.
+    intraday_trend_enabled: bool = True
     # Stocks the option strategies may trade; empty means the whole watchlist.
     # In the one-year replay these four broke even after costs, while the other
     # 16 lost about 6% per trade: an option that looks tight when bought is sold

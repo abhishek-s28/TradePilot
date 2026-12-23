@@ -97,6 +97,8 @@ class RiskConfig:
     # from settings for the auto-trade path.
     max_trade_pct_equity: float | None = None
     max_total_exposure_pct_equity: float | None = None
+    # Shares that may be sold short. Empty everywhere except the intraday paper trial.
+    short_symbols: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -239,7 +241,11 @@ class RiskManager:
                 reasons.append("duplicate_pending_order")
             if underlying in state.pending_symbols:
                 reasons.append(f"duplicate_pending_underlying:{underlying}")
-            if proposal.side == Side.SELL and proposal.asset_class == AssetClass.STOCK:
+            if (
+                proposal.side == Side.SELL
+                and proposal.asset_class == AssetClass.STOCK
+                and proposal.symbol not in config.short_symbols
+            ):
                 reasons.append("short_stock_disabled")
 
         if reasons:

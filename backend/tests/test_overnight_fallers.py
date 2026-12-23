@@ -240,7 +240,7 @@ async def test_loop_holds_overnight_then_sells_at_the_open_once(bot, monkeypatch
     monkeypatch.setattr(loop_module, "get_provider", lambda: bot.value(None))
     monkeypatch.setattr(bot, "settings", SimpleNamespace(trading_mode=loop_module.TradingMode.AUTO))
     monkeypatch.setattr(bot, "_symbols_traded_today", lambda: bot.value(traded))
-    strategy = loop_module._OVERNIGHT_REGISTRY[f.NAME]
+    strategy = loop_module._SHARE_STRATEGIES[f.NAME]
     monkeypatch.setattr(bot, "_entry_context", lambda s: bot.value((strategy, bought, None)))
     bot.clock.at = bought + timedelta(minutes=1)
     await bot.exit_check()
