@@ -3,6 +3,39 @@
 Versions follow [Semantic Versioning](https://semver.org/). Each release is
 tagged `vX.Y.Z` on GitHub.
 
+## [0.7.0] — 2026-12-23
+
+### Added
+- Intraday trend trial (`intraday_trend`, IBKR paper account only): every half
+  hour from 10:00am to 3:30pm the bot checks whether the S&P 500 or Nasdaq 100
+  has left its normal range for that time of day. If so it buys, or sells short,
+  about $25,000 of IVV or QQQM, and is out again by 3:50pm. The rule is from
+  "Beat the Market" (Zarattini, Aziz, Barbon, 2024), with its settings unchanged.
+  - Tested on 2,743 days, 2016-2026: $13.60 a day after costs (t=3.3), 4 of 11
+    years lost money, worst day -$1,563. It made $15.30 a day (t=1.8) after the
+    paper's own data ended.
+  - Not proven: it lost money on IWM. On 11 other ETFs it made money before costs
+    (t=2.2, 8 of 11) but not after them.
+  - The paper account fills at prices up to 15 minutes old, which flatters this
+    rule. Each closed trade records `live_pnl_usd`, its result at live prices.
+  - Turn it off with `INTRADAY_TREND_ENABLED=false`.
+- `PAPER_LIMIT_MULTIPLE` multiplies the trade and daily loss limits for share
+  trades on a paper account. Options keep the plain trade limit, and a real-money
+  account ignores it. In the 2016-2026 test the ETF dips and overnight fallers
+  made $46 a day at 1x and $202 at 4x, where the 1-in-100 day was -$6,088 and the
+  worst -$32,663.
+- The risk checks still refuse to sell shares short, except IVV and QQQM for this
+  trial.
+
+### Tested and not added
+- Trading the last half hour in the morning's direction (loses after costs) and
+  the opening-range strategy on SPY and QQQ (about zero after costs).
+
+### Fixed
+- Alpaca requests now have a time limit (20 seconds, 60 for orders). A connection
+  that died while the Mac slept left the scan loop waiting on 23 December until
+  the bot was restarted.
+
 ## [0.6.0] — 2026-12-23
 
 ### Added

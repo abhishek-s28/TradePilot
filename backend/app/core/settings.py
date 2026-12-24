@@ -69,6 +69,9 @@ class Settings(BaseSettings):
     # Position sizing as a share of account equity. One new trade may cost at
     # most RISK_MAX_TRADE_PCT_EQUITY; open positions plus orders committed this
     # cycle may total at most RISK_MAX_TOTAL_EXPOSURE_PCT_EQUITY.
+    # Multiplies the trade and daily loss limits for share trades on paper.
+    # Options keep the plain trade limit, and a real-money account ignores this.
+    paper_limit_multiple: float = Field(default=1.0, ge=0.1, le=10.0)
     risk_max_trade_pct_equity: float = 0.15
     risk_max_total_exposure_pct_equity: float = 0.50
     # Entry orders need a real two-sided option quote no wider than this share
@@ -91,6 +94,9 @@ class Settings(BaseSettings):
     # Buy the day's biggest falling stocks at the close and sell them at the next
     # open (app/strategies/overnight_fallers.py). IBKR paper account only.
     overnight_fallers_enabled: bool = True
+    # Day trade the S&P 500 and Nasdaq 100 when they leave their normal range
+    # (app/strategies/intraday_trend.py). A trial, IBKR paper account only.
+    intraday_trend_enabled: bool = True
     # Stocks the option strategies may trade; empty means the whole watchlist.
     # In the one-year replay these four broke even after costs, while the other
     # 16 lost about 6% per trade: an option that looks tight when bought is sold

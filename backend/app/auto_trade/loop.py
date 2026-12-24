@@ -46,6 +46,7 @@ from app.services.order_journal import record_broker_order
 from app.strategies import STRATEGY_REGISTRY
 from app.strategies import overnight_fallers as fallers
 from app.strategies import index_hold
+from app.strategies import intraday_trend as intraday
 from app.strategies.swing_dip import SWING_REGISTRY, in_entry_window, is_small, swing_proposals
 from app.strategies.alpaca_auto import BaseStrategy
 from app.utils.indicators import atr, ema
@@ -53,12 +54,14 @@ from app.utils.indicators import atr, ema
 # Fallback exit policy for positions whose opening order can't be matched to a
 # strategy in OrderRow (e.g. pre-existing/manually-opened positions).
 _DEFAULT_EXIT_STRATEGY = BaseStrategy("default_exit")
-_OVERNIGHT_REGISTRY = {
+_SHARE_STRATEGIES = {
     **SWING_REGISTRY, fallers.NAME: fallers.OvernightFallers(), index_hold.NAME: index_hold.IndexHold(),
+    intraday.NAME: intraday.IntradayTrend(),
 }
 _NY = ZoneInfo("America/New_York")
 _EOD_FLATTEN_MINUTES = 10             # before the close, which is 1pm on half days
 _EOD_NO_NEW_ENTRIES_MINUTES = 15
+_INTRADAY_TICK_SECONDS = 5
 _STALE_ENTRY_MINUTES = 10             # an unfilled option order this old would only fill on a falling price
 _SWING_SLOTS = 8                      # most ETF positions at the default limits
 _CLOSE_ORDER_RESERVE = _SWING_SLOTS + fallers.MAX_NAMES   # daily orders kept back for share trades near the close
@@ -207,6 +210,8 @@ class AutoTradeLoop:
         self._stopping = asyncio.Event()
         self._screen = fallers.AlpacaScreen()
         self._offline_alert = OfflineAlert()
+        self._intraday_task: asyncio.Task | None = None
+        self._intraday_range = intraday.AlpacaRange()
 
     async def start(self) -> None:
         if self._scan_task and not self._scan_task.done():
@@ -214,10 +219,11 @@ class AutoTradeLoop:
         self._stopping.clear()
         self._scan_task = asyncio.create_task(self._run_scans(), name="auto-trade-scan-loop")
         self._exit_task = asyncio.create_task(self._run_exits(), name="auto-trade-exit-loop")
+        self._intraday_task = asyncio.create_task(self._run_intraday(), name="auto-trade-intraday-loop")
 
     async def stop(self) -> None:
         self._stopping.set()
-        tasks = [t for t in (self._scan_task, self._exit_task) if t is not None]
+        tasks = [t for t in (self._scan_task, self._exit_task, self._intraday_task) if t is not None]
         if tasks:
             await asyncio.wait(tasks, timeout=5)
 
@@ -260,6 +266,87 @@ class AutoTradeLoop:
                 )
             except asyncio.TimeoutError:
                 pass
+
+    async def _run_intraday(self) -> None:
+        """Acts once on each half hour, without waiting for the slower option scan."""
+        done: datetime | None = None
+        while not self._stopping.is_set():
+            mark = intraday.due(datetime.now(timezone.utc))
+            if mark is not None and mark != done:
+                done = mark
+                try:
+                    await self.intraday_check(mark)
+                except Exception as exc:  # noqa: BLE001 - the next half hour tries again
+                    log.error("intraday.check_failed", error=str(exc))
+            try:
+                await asyncio.wait_for(self._stopping.wait(), timeout=_INTRADAY_TICK_SECONDS)
+            except asyncio.TimeoutError:
+                pass
+
+    async def intraday_check(self, mark: datetime) -> dict:
+        """Open, reverse or close the index day trades for this half hour."""
+        s = self.settings
+        disabled = {n.strip() for n in s.auto_trade_disabled_strategies.split(",")}
+        if s.trading_mode != TradingMode.AUTO or not s.intraday_trend_enabled or intraday.NAME in disabled:
+            return {"skipped": True, "reason": "off"}
+        if not await is_auto_trading_enabled():
+            return {"skipped": True, "reason": "auto_trading_disabled_or_kill_switch"}
+        broker = await get_broker()
+        if broker.name != "ibkr_paper":                 # a trial: never real money
+            return {"skipped": True, "reason": "paper_only"}
+        account = await broker.get_account()
+        budget = s.trading_budget_usd
+        if is_small(min(account.equity, budget) if budget > 0 else account.equity):
+            return {"skipped": True, "reason": "small_account"}
+        provider = await get_provider()
+        quotes = await provider.get_quotes([*intraday.FUNDS, *intraday.FUNDS.values()])
+        acted = 0
+        for index, fund in intraday.FUNDS.items():
+            price, quote = intraday.price_of(quotes.get(index)), quotes.get(fund)
+            limits = await self._intraday_range.range_for(index, mark)
+            if price is None or intraday.price_of(quote) is None or limits is None:
+                log.info("intraday.data_not_ready", symbol=index, price=price, has_range=limits is not None)
+                continue
+            position = next((p for p in await broker.get_positions() if p.symbol == fund), None)
+            held = 0 if position is None else (1 if position.qty > 0 else -1)
+            want = intraday.target(held, price, limits)
+            log.info("intraday.checked", symbol=index, price=round(price, 2), upper=round(limits.upper, 2),
+                     lower=round(limits.lower, 2), vwap=round(limits.vwap, 2), held=held, want=want)
+            if want == held:
+                continue
+            if position is not None:
+                strategy, _, row = await self._entry_context(fund)
+                if strategy.name != intraday.NAME:
+                    continue                            # someone else's shares
+                result = await intraday.live_result(position, row, provider)
+                if await broker.close_position(fund) is not None:
+                    await self._event("auto_exit", f"Closed {fund}: back in range", {
+                        "symbol": fund, "reason": f"{intraday.NAME}_signal", "asset_class": "stock", **result})
+                acted += 1
+                if want == 0 or not await self._position_gone(broker, fund):
+                    continue
+            context = await load_runtime_risk_context(broker, session_info=classify_us_equity_session())
+            config = replace(await load_risk_config(equity=account.equity),
+                             short_symbols=frozenset(intraday.FUNDS.values()))
+            proposal = intraday.entry(fund, want, quote, account.equity, config.max_trade_loss_usd, limits, price)
+            if proposal is None:
+                continue
+            decision = RiskManager().evaluate_order(
+                proposal, context.risk_account, context.positions, context.state, config)
+            if not decision.approved:
+                log.info("auto_trade_loop.rejected", strategy=intraday.NAME, symbol=fund, reasons=decision.reasons)
+                continue
+            await self._submit(broker, proposal, decision.risk_score, context.state)
+            acted += 1
+        return {"acted": acted}
+
+    async def _position_gone(self, broker, symbol: str) -> bool:
+        """Whether a closing order filled within 20 seconds, so the opposite trade can follow."""
+        for _ in range(20):
+            if all(p.symbol != symbol for p in await broker.get_positions()):
+                return True
+            await asyncio.sleep(1)
+        return False
 
     async def scan_and_trade(self) -> dict:
         if self.settings.trading_mode != TradingMode.AUTO:
@@ -751,6 +838,8 @@ class AutoTradeLoop:
                     should_exit = True
                     reason = "eod_flatten"
 
+                if should_exit and strategy.name == intraday.NAME:
+                    metrics = await intraday.live_result(position, order_row, provider)
                 if should_exit:
                     order = await (
                         broker.close_position(position.symbol, at_open=True) if at_open
@@ -820,7 +909,7 @@ class AutoTradeLoop:
         if row is None:
             return _DEFAULT_EXIT_STRATEGY, None, None
         name = (row.payload or {}).get("strategy")
-        strategy = _OVERNIGHT_REGISTRY.get(name) or STRATEGY_REGISTRY.get(name, _DEFAULT_EXIT_STRATEGY)
+        strategy = _SHARE_STRATEGIES.get(name) or STRATEGY_REGISTRY.get(name, _DEFAULT_EXIT_STRATEGY)
         opened_at = row.filled_at or row.submitted_at or row.created_at
         return strategy, opened_at, row
 

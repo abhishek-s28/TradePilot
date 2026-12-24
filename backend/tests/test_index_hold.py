@@ -67,7 +67,7 @@ async def test_the_whole_cost_has_to_fit_the_trade_loss_limit():
 
 
 async def test_never_sold_not_even_after_a_big_fall():
-    hold = loop_module._OVERNIGHT_REGISTRY["index_hold"]
+    hold = loop_module._SHARE_STRATEGIES["index_hold"]
     assert hold.holds_overnight                                     # skips the end-of-day exit
     assert await hold.exit_reason(_held("SPYM"), None) is None
     assert await hold.should_exit(_held("SPYM"), None, None) is False
